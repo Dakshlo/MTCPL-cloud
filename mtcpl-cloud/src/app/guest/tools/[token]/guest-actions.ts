@@ -942,6 +942,11 @@ export type SettleResult =
       outcome: "used" | "returned";
       /** Set on a usage, so the phone can offer to take it back. */
       usageId: string | null;
+      /** Set on a put-back, for the same reason. Mig 240's function
+       *  voids a man's own 'return' line as happily as his own take,
+       *  and the ten minutes are the ten minutes — but the phone can
+       *  only offer it if it knows which line was just written. */
+      movementId: string | null;
       toolName: string;
       qty: number;
       machine: string | null;
@@ -1041,6 +1046,7 @@ export async function guestSettleHeldAction(fd: FormData): Promise<SettleResult>
     ok: true,
     outcome: res.outcome ?? (outcome as "used" | "returned"),
     usageId: res.usage_id ?? null,
+    movementId: res.movement_id ?? null,
     toolName: res.tool ?? "tool",
     qty,
     machine: res.machine ?? null,
@@ -1129,10 +1135,101 @@ export async function guestUndoUsageAction(fd: FormData): Promise<SettleResult> 
     ok: true,
     outcome: "returned",
     usageId: null,
+    // Nothing moved on the shelf here — this is a usage being taken
+    // back into his hands, not a line in the stock ledger.
+    movementId: null,
     toolName,
     qty: Number(row.qty),
     machine: null,
     left: items.find((i) => i.name === toolName)?.qty ?? 0,
     items,
+  };
+}
+
+
+// ──────────────────────────────────────────────────────────────────
+// Putting one back — the undo (mig 240)
+// ──────────────────────────────────────────────────────────────────
+
+export type PutBackUndoResult =
+  | { ok: true; toolName: string; qty: number; items: HeldItem[] }
+  | { ok: false; error: string; signedOut?: boolean };
+
+/** Shop-floor English for the five ways mig 240 can say no. */
+function undoBackRefusal(r: { code?: string; tool?: string; qty?: number; stock?: number }): string {
+  switch (r.code) {
+    case "not_mine":
+      return "That one is not yours to take back.";
+    case "too_late":
+      return "Too late to take that back. Tell the office.";
+    case "short":
+      // The pcs went on the shelf and somebody has since walked off
+      // with them. Pulling them back now would make the shelf negative,
+      // which is a real difference and not his to fix at the cupboard.
+      return `Those are off the shelf again — only ${Number(r.stock ?? 0)} left. Tell the office.`;
+    case "already":
+      return "That one is already taken back.";
+    default:
+      return "Nothing to take back.";
+  }
+}
+
+/**
+ * Take back a put-back, inside the ten minutes.
+ *
+ * The mirror of guestUndoTakeAction, and deliberately not the same
+ * code. The two fail in opposite directions: a voided TAKE must not
+ * drive his hands below nothing, because those pcs are in a machine;
+ * a voided RETURN must not drive the SHELF below nothing, because in
+ * ten minutes somebody else can have taken the very pcs he put there.
+ * Only the second of those is a race, and a race is settled under a
+ * lock or not at all — so this one goes through mig 240's function
+ * rather than re-deciding it here in TypeScript.
+ *
+ * Whose line it is is checked inside that function too, against the
+ * session's own ids. Nothing from the form is trusted but the id of
+ * the line itself.
+ */
+export async function guestUndoPutBackAction(fd: FormData): Promise<PutBackUndoResult> {
+  const token = String(fd.get("token") || "").trim();
+  const movementId = String(fd.get("movement_id") || "").trim();
+
+  const resolved = await resolveToolStoreLink(token);
+  if ("problem" in resolved) {
+    return { ok: false, error: "This QR is not valid. Ask the office for the new one." };
+  }
+  const session = await currentToolSession(token, resolved.link.id);
+  if (!session) {
+    return { ok: false, error: "Your sign-in has run out. Tap your name again.", signedOut: true };
+  }
+  if (!movementId) return { ok: false, error: "Nothing to take back." };
+
+  const admin = createAdminSupabaseClient();
+  const { data: raw, error } = await admin.rpc("cnc_tool_undo_take", {
+    p_movement_id: movementId,
+    p_profile_id: session.profileId,
+    p_operator_id: session.operatorId,
+    p_window_secs: Math.round(UNDO_WINDOW_MS / 1000),
+  });
+  if (error) return { ok: false, error: error.message };
+
+  const res = (raw ?? {}) as {
+    ok?: boolean;
+    code?: string;
+    tool?: string;
+    qty?: number;
+    stock?: number;
+  };
+  if (!res.ok) return { ok: false, error: undoBackRefusal(res) };
+
+  revalidatePath("/tools");
+
+  return {
+    ok: true,
+    toolName: res.tool ?? "tool",
+    qty: Number(res.qty ?? 0),
+    // His account as the database now has it, so the screen never shows
+    // a number it worked out for itself.
+    items: await holdingsForPerson(session.profileId, session.operatorId),
   };
 }

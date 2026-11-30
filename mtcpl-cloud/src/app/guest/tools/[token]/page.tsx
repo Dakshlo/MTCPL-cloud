@@ -31,6 +31,7 @@ import {
   guestMyToolsAction,
   guestSettleHeldAction,
   guestUndoTakeAction,
+  guestUndoPutBackAction,
   guestUndoUsageAction,
 } from "./guest-actions";
 import { GuestTakeClient, type TakeTool } from "./guest-take-client";
@@ -141,6 +142,7 @@ export default async function GuestToolsPage({ params }: { params: Params }) {
       settleAction={guestSettleHeldAction}
       undoUsageAction={guestUndoUsageAction}
       undoTakeAction={guestUndoTakeAction}
+      undoPutBackAction={guestUndoPutBackAction}
       addStockAction={keeperAddStockAction}
       fixCountAction={keeperFixCountAction}
       newToolAction={keeperNewToolAction}

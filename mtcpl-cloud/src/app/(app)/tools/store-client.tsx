@@ -634,6 +634,11 @@ type Line = {
   id: string;
   at: string;
   act: "in" | "out" | "fix" | "use";
+  /** An "in" that is a man handing one back, not a delivery. Both put
+   *  stock on the shelf and both are green with a down arrow, but one
+   *  of them came off a bill and the other did not, and a keeper
+   *  reconciling his week needs them counted apart. */
+  back?: boolean;
   word: string;
   qty: number;
   sign: string;
@@ -740,14 +745,27 @@ function Register({
    *  of the whole period rather than of whatever is on screen. */
   const all = useMemo<Line[]>(() => {
     const moved: Line[] = movements.map((m) => {
+      // A RETURN is stock arriving, not stock leaving.
+      //
+      // It read "out" until Nov 2026 and nobody noticed, because the
+      // table had no return rows in it to be wrong about — the feature
+      // was taken off the cupboard screen a fortnight after it was
+      // built and the ledger stayed empty. Turning it back on makes
+      // this live, and it was wrong three ways: an up arrow on a row
+      // whose number was +3, the red of a take behind it, and — worst
+      // — it fell through every arm of the day's totals, so a shelf
+      // that gained three pieces said so nowhere.
       const act: Line["act"] =
-        m.kind === "receive" ? "in" : m.kind === "adjust" ? "fix" : "out";
+        m.kind === "receive" || m.kind === "return" ? "in"
+        : m.kind === "adjust" ? "fix"
+        : "out";
       const qty = Math.abs(Number(m.delta));
       const storeSide = m.kind === "receive" || m.kind === "scrap" || m.kind === "adjust";
       return {
         id: m.id,
         at: m.created_at,
         act,
+        back: m.kind === "return",
         word:
           m.kind === "receive" ? "Stock in"
           : m.kind === "return" ? "Given back"
@@ -835,14 +853,16 @@ function Register({
   /** Taken and added over what is on screen. A voided line is not a
    *  fact about the shelf, so it counts towards neither. */
   const sums = useMemo(() => {
-    let took = 0, came = 0, used = 0;
+    let took = 0, came = 0, used = 0, back = 0;
     for (const l of lines) {
       if (l.undone) continue;
       if (l.act === "out" && l.sign === "−") took += l.qty;
-      else if (l.act === "in") came += l.qty;
+      // Both of these put pieces on the shelf, and they are counted
+      // apart on purpose: one of them arrived against a bill.
+      else if (l.act === "in") (l.back ? (back += l.qty) : (came += l.qty));
       else if (l.act === "use") used += l.qty;
     }
-    return { took, came, used };
+    return { took, came, used, back };
   }, [lines]);
 
   const days = useMemo(() => {
@@ -916,6 +936,7 @@ function Register({
         </span>
         {sums.took > 0 && <span className="tc-rv-sum" data-act="out"><b>{sums.took}</b> taken</span>}
         {sums.used > 0 && <span className="tc-rv-sum" data-act="use"><b>{sums.used}</b> used on machines</span>}
+        {sums.back > 0 && <span className="tc-rv-sum" data-act="in"><b>{sums.back}</b> given back</span>}
         {sums.came > 0 && <span className="tc-rv-sum" data-act="in"><b>{sums.came}</b> added</span>}
         {onlyTool && (
           <span className="tc-rv-chip">

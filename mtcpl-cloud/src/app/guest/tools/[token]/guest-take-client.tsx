@@ -120,12 +120,21 @@ type SettleRes =
       ok: true;
       outcome: "used" | "returned";
       usageId: string | null;
+      /** Set on a put-back, so the ten-minute undo has a line to void. */
+      movementId: string | null;
       toolName: string;
       qty: number;
       machine: string | null;
       left: number;
       items: HeldLite[];
     }
+  | { ok: false; error: string; signedOut?: boolean };
+
+/** What comes back when he takes a put-back back. His whole account
+ *  rides along, same as a settle, so no number on screen is one this
+ *  file worked out for itself. */
+type PutBackRes =
+  | { ok: true; toolName: string; qty: number; items: HeldLite[] }
   | { ok: false; error: string; signedOut?: boolean };
 
 /* "done" is gone — a take drops you straight back on the shelf with a
@@ -183,7 +192,16 @@ function dayLabel(iso: string): string {
 /* "mine" is his account — what he took and has not accounted for yet.
    "use" is the one screen that empties it: spent on a machine, or back
    on the shelf (mig 238). */
-type Step = "who" | "code" | "tool" | "qty" | "register" | "team" | "mine" | "use";
+type Step =
+  | "who" | "code" | "tool" | "qty" | "register" | "team" | "mine" | "use"
+  // ── putting one back (Nov 2026) ─────────────────────────────────
+  //
+  // Two steps, not one answer on the "use" screen. The reason is the
+  // whole design, and it is written out at openPutBack().
+  //
+  //   putback   which of the things in your hands
+  //   putqty    how many of it
+  | "putback" | "putqty";
 
 const DIGITS = 4;
 
@@ -223,7 +241,7 @@ export function GuestTakeClient({
   registerAction,
   keeperTools, addStockAction, fixCountAction, newToolAction,
   held: initialHeld, machines, myToolsAction, settleAction, undoUsageAction,
-  undoTakeAction,
+  undoTakeAction, undoPutBackAction,
 }: {
   token: string;
   label: string;
@@ -256,6 +274,11 @@ export function GuestTakeClient({
    *  mig 227; the cupboard never did, so the man who made the mistake
    *  had to find somebody at a desk to fix it. */
   undoTakeAction: (fd: FormData) => Promise<GuestUndoResult>;
+  /** Nov 2026 — the ten-minute undo on a put-back. Goes through mig
+   *  240's function rather than a plain update, because a put-back
+   *  undone pulls stock back OFF the shelf and somebody else may have
+   *  taken it in the meantime. */
+  undoPutBackAction: (fd: FormData) => Promise<PutBackRes>;
 }) {
   const [who, setWho] = useState<Session | null>(session);
   // Signed in lands on HIS TOOLS, not on the shelf. Daksh, Nov 2026:
@@ -342,6 +365,18 @@ export function GuestTakeClient({
    *  straight into a costing report. */
   const [justUsed, setJustUsed] = useState<
     { usageId: string; toolName: string; qty: number; unit: string; machine: string } | null
+  >(null);
+
+  // ── putting one back ────────────────────────────────────────────
+  /** The one he is handing back. Deliberately NOT `holding`, which is
+   *  the one he is reporting used. They are two errands and they share
+   *  no state, so a half-finished one of either cannot leak a tool or a
+   *  quantity into the other. */
+  const [backTool, setBackTool] = useState<HeldLite | null>(null);
+  const [backQty, setBackQty] = useState(1);
+  /** The put-back he just made, while it can still be taken back. */
+  const [justBack, setJustBack] = useState<
+    { movementId: string; toolName: string; qty: number; unit: string } | null
   >(null);
 
   // Only while somebody is actually looking at the shelf. On the name
@@ -582,6 +617,119 @@ export function GuestTakeClient({
     setStep("use");
   }
 
+  // ── putting one back on the shelf ───────────────────────────────
+  //
+  // Daksh, Nov 2026: "they took a tool for some purpose and after some
+  // time they understand that there is no need of this tool now, so
+  // they want a feature they can give it back."
+  //
+  // This existed until a fortnight ago and he had it removed, and the
+  // reason it was removed decides the shape it comes back in. It used
+  // to be the SECOND ANSWER on the "what happened to it?" screen, next
+  // to "used on a machine" — and it got tapped by men who meant the
+  // first one, often enough that the usage log stopped being worth
+  // reading. Two buttons side by side on a shop floor, under a glove,
+  // are two buttons with roughly equal odds.
+  //
+  // So it does not come back as an answer. It comes back as an
+  // ERRAND, chosen before a tool is picked, the way taking already
+  // works: a card on the dashboard, its own screens, its own colour of
+  // paper, and the word "back" on everything the whole way down. A man
+  // who wants to report usage never sees it, and a man who puts one
+  // back has said so four times before anything is written.
+  //
+  // The use screen is untouched. That is the point.
+  function openPutBack() {
+    setBackTool(null);
+    setBackQty(1);
+    setErr(null);
+    setJustBack(null);
+    setStep("putback");
+  }
+
+  function pickBack(h: HeldLite) {
+    setBackTool(h);
+    setBackQty(1);
+    setErr(null);
+    setStep("putqty");
+  }
+
+  /** Off his hands and on to the shelf. Same database function as a
+   *  usage — one operation seen from his account, with the same
+   *  ceiling — but no machine, and never from the use screen. */
+  function putBack() {
+    if (!backTool) return;
+    setErr(null);
+    startTransition(async () => {
+      const fd = new FormData();
+      fd.set("token", token);
+      fd.set("tool_id", backTool.toolId);
+      fd.set("outcome", "returned");
+      fd.set("qty", String(backQty));
+      const r = await settleAction(fd);
+      if (!r.ok) {
+        setErr(r.error);
+        if (r.signedOut) { setWho(null); setPicked(null); setStep("who"); }
+        return;
+      }
+      setHeld(r.items);
+      setJustUsed(null);
+      // The undo strip IS the receipt here. A take gets a full-page
+      // slip because he is signing for something; handing one back is
+      // the opposite, and the dashboard he lands on already shows his
+      // hands lighter by exactly that much.
+      setJustBack(
+        r.movementId
+          ? { movementId: r.movementId, toolName: r.toolName, qty: r.qty, unit: backTool.unit }
+          : null,
+      );
+      if (!r.movementId) setKept(`${r.qty} × ${r.toolName} back on the shelf.`);
+      setBackTool(null);
+      setStep("mine");
+      // The shelf he may walk to next is out of date by exactly this
+      // much, and it is rendered on the server.
+      router.refresh();
+    });
+  }
+
+  /** Ten minutes to say the number was wrong. */
+  function undoPutBack() {
+    if (!justBack) return;
+    setErr(null);
+    startTransition(async () => {
+      const fd = new FormData();
+      fd.set("token", token);
+      fd.set("movement_id", justBack.movementId);
+      const r = await undoPutBackAction(fd);
+      if (!r.ok) {
+        setErr(r.error);
+        if (r.signedOut) { setWho(null); setPicked(null); setStep("who"); }
+        return;
+      }
+      setHeld(r.items);
+      setJustBack(null);
+      setKept(`${r.qty} × ${r.toolName} is back in your hands.`);
+      router.refresh();
+    });
+  }
+
+  /* The put-back errand always opens at the TOP.
+     The card that starts it is the last thing on a dashboard eleven
+     rows long, and nothing on this screen has ever reset the scroll
+     between steps — so without this the next question opens halfway
+     down a list with its own heading off the top of the phone. Same
+     for landing back on the dashboard afterwards: the undo strip is
+     the first thing on it, and an Undo he cannot see is not an undo.
+
+     Scoped to these three. The shelf deliberately keeps its place,
+     because stepping back out of a quantity to pick another tool
+     should not throw away where he had got to in it. */
+  useEffect(() => {
+    if (step === "putback" || step === "putqty" || justBack) {
+      window.scrollTo({ top: 0 });
+    }
+  }, [step, justBack]);
+
   /** One pc leaves his hands: spent on a machine, or back on the shelf. */
   function settle() {
     if (!holding) return;
@@ -713,6 +861,7 @@ export function GuestTakeClient({
       // His account goes with him. Leaving it on screen would show the
       // next man at the cupboard what the last one is carrying.
       setHeld([]); setHolding(null); setMachine(null); setJustUsed(null);
+      setBackTool(null); setJustBack(null);
       setStep("who");
     });
   }
@@ -740,10 +889,15 @@ export function GuestTakeClient({
    * paper for his own tools — different before a single word is read,
    * and still different out of the corner of your eye.
    */
-  const where: "store" | "mine" | "plain" =
+  // A third one, Nov 2026. Gold is the store, plain is his own hands,
+  // and putting one back is neither — it is the only errand on this
+  // screen that pushes stock UP, and a man halfway through it should be
+  // able to tell from across the shed that he is not reporting usage.
+  const where: "store" | "mine" | "back" | "plain" =
     step === "tool" || step === "qty" ? "store"
-      : step === "mine" || step === "use" ? "mine"
-        : "plain";
+      : step === "putback" || step === "putqty" ? "back"
+        : step === "mine" || step === "use" ? "mine"
+          : "plain";
 
   return (
     <main className="gt allow-portrait" data-where={where}>
@@ -1152,6 +1306,23 @@ export function GuestTakeClient({
             </div>
           )}
 
+          {/* The put-back just made, same ten minutes. Its own colour,
+              because "I gave it back" and "I spent it on 14" must never
+              be two readings of the same strip. */}
+          {justBack && (
+            <div className="gt-undo" data-kind="back" role="status">
+              <span className="gt-undo-text">
+                <strong>
+                  {justBack.qty} {justBack.unit} of {justBack.toolName}
+                </strong>
+                <em>back on the shelf</em>
+              </span>
+              <button type="button" onClick={undoPutBack} disabled={pending}>
+                {pending ? "…" : "Undo"}
+              </button>
+            </div>
+          )}
+
           {mineBusy && <div className="gt-reg-wait">Reading your account…</div>}
 
           {!mineBusy && held.length === 0 ? (
@@ -1207,6 +1378,30 @@ export function GuestTakeClient({
                 the entire evidence that this thing could be pressed. */}
             <span className="gt-store-chev" aria-hidden>›</span>
           </button>
+
+          {/* ── the second errand ──────────────────────────────
+              Only when there is something to give back: an errand with
+              nothing behind it is a button that teaches men the screen
+              lies to them.
+
+              Outlined, not filled, and below the gold one. Taking is
+              what this door is for and happens twenty times to this
+              once; the rare thing should look rare. It is still a
+              72px card with its own word on it, because rare is not
+              the same as hidden — the last version of this feature
+              failed by being too easy to hit, and hiding it behind a
+              long press would only trade that for men who cannot find
+              it and report a tool used instead. */}
+          {held.length > 0 && (
+            <button type="button" className="gt-put-go" onClick={openPutBack} disabled={pending}>
+              <span className="gt-put-ico" aria-hidden>↩</span>
+              <span className="gt-put-text">
+                <strong>Put something back</strong>
+                <em>Took it and did not need it</em>
+              </span>
+              <span className="gt-put-chev" aria-hidden>›</span>
+            </button>
+          )}
 
         </section>
       )}
@@ -1318,6 +1513,142 @@ export function GuestTakeClient({
               : machine
                 ? `Used ${useQty} ${holding.unit} on ${machine.code}`
                 : "Pick a machine"}
+          </button>
+          <p className="gt-fine">Signed by <strong>{who?.name}</strong></p>
+        </section>
+      )}
+
+      {/* ── 7. putting one back: which one ─────────────────────
+          His own hands again, but asked a different question on
+          different paper. Nothing about a machine appears on this
+          screen or the next one — that is the whole safeguard. */}
+      {step === "putback" && (
+        <section className="gt-body">
+          <button
+            type="button"
+            className="gt-back"
+            onClick={() => { setBackTool(null); setStep("mine"); }}
+          >
+            ← Back to your hands
+          </button>
+
+          <h1 className="gt-q">Which one are you putting back?</h1>
+          <p className="gt-sub">
+            It goes straight on to the shelf. Nothing is recorded as used.
+          </p>
+
+          {held.length === 0 ? (
+            <div className="gt-blank">Nothing in your hands right now.</div>
+          ) : (
+            <div className="gt-mine">
+              {held.map((h) => (
+                <button
+                  key={h.toolId}
+                  type="button"
+                  className="gt-mine-row"
+                  onClick={() => pickBack(h)}
+                  disabled={pending}
+                >
+                  <span className="gt-thumb" data-empty={h.imageUrl ? undefined : "1"}>
+                    {h.imageUrl
+                      // eslint-disable-next-line @next/next/no-img-element
+                      ? <img src={h.imageUrl} alt="" />
+                      : <i>{h.name.trim().charAt(0).toUpperCase() || "?"}</i>}
+                  </span>
+                  <span className="gt-mine-text">
+                    <strong>{h.name}</strong>
+                    {h.spec && <span>{h.spec}</span>}
+                  </span>
+                  <span className="gt-mine-qty">
+                    <b>{h.qty}</b>
+                    <i>{h.unit}</i>
+                  </span>
+                  <span className="gt-hand-go" aria-hidden>›</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* ── 8. putting one back: how many ──────────────────────── */}
+      {step === "putqty" && backTool && (
+        <section className="gt-body">
+          <button
+            type="button"
+            className="gt-back"
+            onClick={() => { setBackTool(null); setStep("putback"); }}
+          >
+            ← Pick another
+          </button>
+
+          <h1 className="gt-q">How many are you putting back?</h1>
+
+          <div className="gt-chosen">
+            <span className="gt-thumb gt-thumb-lg" data-empty={backTool.imageUrl ? undefined : "1"}>
+              {backTool.imageUrl
+                // eslint-disable-next-line @next/next/no-img-element
+                ? <img src={backTool.imageUrl} alt="" />
+                : <i>{backTool.name.trim().charAt(0).toUpperCase() || "?"}</i>}
+            </span>
+            <span className="gt-chosen-text">
+              <strong>{backTool.name}</strong>
+              {backTool.spec && <span>{backTool.spec}</span>}
+              <em>{backTool.qty} {backTool.unit} in your hands</em>
+            </span>
+          </div>
+
+          <div className="gt-stepper">
+            <button
+              type="button"
+              onClick={() => setBackQty((n) => Math.max(1, n - 1))}
+              disabled={pending || backQty <= 1}
+              aria-label="One less"
+            >
+              −
+            </button>
+            <div className="gt-qty">
+              <b>{backQty}</b>
+              <i>{backTool.unit}</i>
+            </div>
+            <button
+              type="button"
+              onClick={() => setBackQty((n) => Math.min(backTool.qty, n + 1))}
+              disabled={pending || backQty >= backTool.qty}
+              aria-label="One more"
+            >
+              +
+            </button>
+          </div>
+
+          {/* "No need of this tool now" usually means all of it, and
+              all of it is eight taps on the stepper when he is holding
+              eight. One tap, and it is still only the quantity — the
+              button underneath is the one that writes anything. */}
+          {backTool.qty > 1 && (
+            <button
+              type="button"
+              className="gt-put-all"
+              onClick={() => setBackQty(backTool.qty)}
+              disabled={pending || backQty >= backTool.qty}
+            >
+              All {backTool.qty} of them
+            </button>
+          )}
+
+          <button
+            type="button"
+            className="gt-put-btn"
+            onClick={putBack}
+            disabled={pending}
+          >
+            {pending
+              ? "Recording…"
+              // No unit on the button. It is "pcs" for everything in
+              // this cupboard, so "Put 1 pcs back" is the only sentence
+              // it can produce and it is not English. The stepper
+              // directly above says pcs in its own big letters.
+              : `Put ${backQty} back on the shelf`}
           </button>
           <p className="gt-fine">Signed by <strong>{who?.name}</strong></p>
         </section>
@@ -1519,8 +1850,15 @@ export function GuestTakeClient({
                         // of a man's hands — so it gets its own colour
                         // and its own glyph rather than being dressed
                         // up as a take.
+                        //
+                        // And a fifth, Nov 2026: a tool handed BACK.
+                        // It read "out" — a red up-arrow over a number
+                        // with a plus in front of it — because when
+                        // this was written no return row existed to
+                        // look wrong. It is stock arriving, like a
+                        // delivery, and only the word tells them apart.
                         const act: "in" | "out" | "fix" | "use" =
-                          l.kind === "receive"
+                          l.kind === "receive" || l.kind === "return"
                             ? "in"
                             : l.kind === "adjust"
                               ? "fix"
@@ -1529,8 +1867,8 @@ export function GuestTakeClient({
                                 : "out";
                         const qty = Math.abs(l.delta);
                         const word =
-                          act === "in" ? "Stock in"
-                          : act === "out" ? (l.kind === "return" ? "Given back" : "Taken")
+                          act === "in" ? (l.kind === "return" ? "Given back" : "Stock in")
+                          : act === "out" ? "Taken"
                           : act === "use" ? `Used · ${l.machineCode ?? "?"}`
                           : "Count fixed";
                         const glyph =
@@ -2139,10 +2477,15 @@ const CSS = `
    gold. They were a white card with a thin left border and a gold
    card, which at arm's length were two light rectangles. */
 .gt[data-where="store"] { background:#FAF2E2; }
+/* Putting one back. Not gold — he is not at the shelf buying — and not
+   the plain paper of his own hands either, because the two screens that
+   push stock UP are the two it must be impossible to wander into. */
+.gt[data-where="back"] { background:#EDF3EE; }
 /* The header is brand-dark on every screen, so it cannot carry the
    signal itself — but a gold edge under it ties it to the gold band
    below and the gold paper behind. */
 .gt[data-where="store"] .gt-head { box-shadow:0 3px 0 0 var(--gold), 0 6px 18px rgba(45,36,16,.18); }
+.gt[data-where="back"] .gt-head { box-shadow:0 3px 0 0 var(--ok), 0 6px 18px rgba(45,36,16,.18); }
 
 /* ── which page am I on ────────────────────────────────
    A BAND, not a card. Full bleed, the page named in the corner, and
@@ -2258,6 +2601,56 @@ const CSS = `
 .gt-store-text em { font-style:normal; font-size:11.5px; color:rgba(255,255,255,.85); }
 .gt-store-go .gt-hand-go { color:rgba(255,255,255,.7); }
 
+/* ── putting one back ───────────────────────────────────────────
+   Outlined where the store card is filled. The store is what this
+   door is for and gets the weight; this is the exception and reads as
+   one — but it is the same 72px card with the same thumb-sized target,
+   because the version of this feature that failed failed by being too
+   easy to hit, and the cure for that is distance, not smallness. */
+.gt-put-go {
+  display:flex; align-items:center; gap:13px; width:100%; text-align:left;
+  margin:10px 0 0; padding:14px 15px; min-height:72px;
+  background:var(--card); border:1.5px solid rgba(5,150,105,.35); border-radius:16px;
+  cursor:pointer; font:inherit; color:var(--ink);
+}
+.gt-put-go:active { background:#f2f8f4; transform:translateY(1px); }
+.gt-put-go:disabled { opacity:.6; }
+.gt-put-ico {
+  flex:none; width:38px; height:38px; border-radius:10px;
+  background:var(--okbg); color:var(--ok);
+  display:grid; place-items:center; font-size:19px; font-weight:700;
+}
+.gt-put-text { min-width:0; display:flex; flex-direction:column; gap:2px; }
+.gt-put-text strong { font-size:14.5px; font-weight:700; }
+.gt-put-text em { font-style:normal; font-size:11.5px; color:var(--dim); }
+.gt-put-chev {
+  flex:none; margin-left:auto; width:34px; height:34px; border-radius:50%;
+  background:var(--okbg); color:var(--ok); display:grid; place-items:center;
+  font-size:21px; line-height:1; padding-bottom:3px;
+}
+
+/* One tap for the common case — he took five and needs none of them. */
+.gt-put-all {
+  display:block; width:100%; margin:10px 0 0; padding:12px;
+  border-radius:8px; border:1px dashed rgba(5,150,105,.45);
+  background:transparent; color:var(--ok); font:inherit;
+  font-size:13.5px; font-weight:700; cursor:pointer;
+}
+.gt-put-all:disabled { opacity:.35; }
+
+/* The button that writes it. Brown, not green — green on this screen
+   is the Use button two screens away, and the one pair of buttons that
+   must never look alike is that pair. */
+.gt-put-btn {
+  display:block; width:100%; margin:18px 0 0; padding:19px;
+  border-radius:8px; border:none; font:inherit;
+  font-size:17.5px; font-weight:700; color:#fff; cursor:pointer;
+  background:var(--brand);
+  box-shadow:0 10px 24px rgba(45,36,16,.28);
+}
+.gt-put-btn:disabled { opacity:.6; }
+.gt-put-btn:active:not(:disabled) { transform:translateY(1px); }
+
 .gt-mine { display:flex; flex-direction:column; gap:8px; }
 .gt-mine-row {
   display:flex; align-items:center; gap:11px; width:100%; text-align:left;
@@ -2299,6 +2692,13 @@ const CSS = `
   cursor:pointer;
 }
 .gt-undo button:active { background:rgba(45,36,16,.08); }
+/* "Back on the shelf" and "used on machine 14" are opposite facts and
+   are never allowed to be two readings of the same grey strip. */
+.gt-undo[data-kind="back"] {
+  background:var(--okbg); border-color:rgba(5,150,105,.3); color:#065f46;
+}
+.gt-undo[data-kind="back"] button { border-color:var(--ok); color:var(--ok); }
+.gt-undo[data-kind="back"] button:active { background:rgba(5,150,105,.1); }
 
 .gt-mach-q { margin:16px 0 8px; font-size:14px; font-weight:700; color:var(--ink); }
 /* A grid of codes, not a dropdown. Forty machines in a list is a scroll
