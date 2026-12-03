@@ -900,7 +900,7 @@ export function GuestTakeClient({
           : "plain";
 
   return (
-    <main className="gt allow-portrait" data-where={where}>
+    <main className="gt allow-portrait" data-where={where} data-step={step}>
       <style>{CSS}</style>
       <style>{KEEPER_CSS}</style>
 
@@ -1990,7 +1990,13 @@ const CSS = `
 /* ── header ─────────────────────────────────────────────── */
 .gt-head {
   background:var(--brand);
-  color:#fff; padding:16px 16px 14px; border-radius:0 0 14px 14px;
+  /* Daksh, Dec 2026: "make upper more thin so we will have more space
+     in bottom." On the shelf screen the head, the gold band and the
+     search bar are all fixed now (see the block at the end of this
+     sheet), so every pixel they keep is a pixel of shelf the man never
+     sees. Everything up here is signage he read on the way in — the
+     only thing he came to use is the list. */
+  color:#fff; padding:11px 14px 10px; border-radius:0 0 14px 14px;
   box-shadow:0 4px 16px rgba(45,36,16,.18);
 }
 .gt-head-row { display:flex; align-items:center; gap:12px; }
@@ -1998,7 +2004,7 @@ const CSS = `
 .gt-brand-text { min-width:0; }
 .gt-brand-gone { display:none; }
 .gt-logo {
-  width:40px; height:40px; flex:0 0 auto; border-radius:6px; font-size:20px;
+  width:34px; height:34px; flex:0 0 auto; border-radius:6px; font-size:17px;
   display:grid; place-items:center; background:rgba(201,151,58,.22);
 }
 .gt-brand-label { font-size:16px; font-weight:700; letter-spacing:-.2px;
@@ -2015,7 +2021,7 @@ const CSS = `
   padding:6px 10px 6px 6px; border-radius:999px; border:none; cursor:pointer;
   background:rgba(255,255,255,.17); color:#fff; font:inherit;
 }
-.gt-me-dot { width:26px; height:26px; flex:0 0 auto; border-radius:50%;
+.gt-me-dot { width:24px; height:24px; flex:0 0 auto; border-radius:50%;
   display:grid; place-items:center; font-size:11px; font-weight:700; color:#fff;
   box-shadow:0 0 0 2px rgba(255,255,255,.45); }
 .gt-me-name { font-size:12.5px; font-weight:700; white-space:nowrap;
@@ -2023,7 +2029,7 @@ const CSS = `
 .gt-me-out { font-size:10px; font-weight:700; opacity:.8; white-space:nowrap; }
 .gt-men {
   margin-left:auto; position:relative; flex:0 0 auto; cursor:pointer; font:inherit;
-  width:38px; height:38px; border-radius:50%; border:none; font-size:17px;
+  width:34px; height:34px; border-radius:50%; border:none; font-size:15.5px;
   background:rgba(255,255,255,.17); color:#fff; display:grid; place-items:center;
 }
 .gt-men[data-on] { background:#fff; }
@@ -2035,13 +2041,13 @@ const CSS = `
 /* With the men button present, the signed-in pill no longer needs to
    push itself to the right — the button does. */
 .gt-men + .gt-me { margin-left:8px; }
-.gt-steps { display:flex; gap:6px; margin:12px 2px 0; }
-.gt-steps i { height:4px; flex:1; border-radius:8px; background:rgba(255,255,255,.28); }
+.gt-steps { display:flex; gap:6px; margin:9px 2px 0; }
+.gt-steps i { height:3px; flex:1; border-radius:8px; background:rgba(255,255,255,.28); }
 .gt-steps i[data-done] { background:rgba(255,255,255,.62); }
 .gt-steps i[data-on] { background:#fff; }
 
 /* ── shared body ────────────────────────────────────────── */
-.gt-body { padding:20px 16px 0; max-width:560px; margin:0 auto; }
+.gt-body { padding:14px 16px 0; max-width:560px; margin:0 auto; }
 .gt-q { font-size:23px; font-weight:700; letter-spacing:-.4px; margin:0 0 6px; }
 /* The same heading as a question step, for the two pages that are not
    a question: the register and the men. */
@@ -2135,16 +2141,76 @@ const CSS = `
 
 /* ── tools ──────────────────────────────────────────────── */
 .gt-search {
-  display:flex; align-items:center; gap:9px; padding:0 14px; margin-bottom:14px;
+  display:flex; align-items:center; gap:9px; padding:0 13px; margin-bottom:10px;
   background:var(--card); border:1.5px solid var(--line); border-radius:8px;
 }
 .gt-search input { flex:1; min-width:0; border:none; outline:none; background:none;
-  font:inherit; font-size:15.5px; padding:14px 0; color:var(--ink); }
+  font:inherit; font-size:15px; padding:11px 0; color:var(--ink); }
 .gt-search button { background:none; border:none; color:var(--dim); font-size:15px; cursor:pointer; }
 .gt-tools { display:flex; flex-direction:column; gap:11px; }
 /* Clearance for the keeper's floating button, so the last tool on the
    shelf is never left sitting underneath it. Only when it is there. */
 .gt:has(.ks-fab) { padding-bottom:110px; }
+
+/* ── the shelf is the only thing that moves ──────────────────────
+   Daksh, Dec 2026, from the store screen on his phone: "when we scroll
+   down currently whole thing gets scroll away. [O]nly item list should
+   scroll, not search bar and all upper thing."
+
+   He is right, and it is worse than untidy. The search box is how you
+   find anything on a thirty-row shelf, and it was the FIRST thing to
+   leave the screen — so looking for DSZ 10.4 meant scrolling down to
+   find it, remembering it wasn't there, and scrolling back up to type.
+   The gold band going with it took the way back to his own tools too.
+
+   So on this one step the page stops being a page: the main becomes a
+   column exactly one screen tall, nothing but the list is allowed to
+   overflow, and the head, the band and the search sit still above it.
+
+   Only here. Every other screen in the cupboard is short enough to
+   scroll as one piece, and the put-back list is eleven rows at the
+   very most — fixing a header over four rows would cost more space
+   than it saved.
+
+   The furniture above lost about fifty pixels in the same change (see
+   .gt-head and .gt-band) because the list now lives in what is left. */
+.gt[data-step="tool"] {
+  height:100dvh; padding-bottom:0;
+  display:flex; flex-direction:column; overflow:hidden;
+}
+.gt[data-step="tool"] > .gt-head,
+.gt[data-step="tool"] > .gt-kept,
+.gt[data-step="tool"] > .gt-err { flex:0 0 auto; }
+.gt[data-step="tool"] > .gt-body {
+  flex:1 1 auto; min-height:0; display:flex; flex-direction:column;
+}
+/* min-height:0 on both the body and the list: without it a flex item
+   refuses to shrink below its content, the column grows past the
+   screen, and the whole thing scrolls again — which is the bug. */
+.gt[data-step="tool"] .gt-band,
+.gt[data-step="tool"] .gt-search,
+.gt[data-step="tool"] .gt-blank { flex:0 0 auto; }
+.gt[data-step="tool"] .gt-tools {
+  flex:1 1 auto; min-height:0; overflow-y:auto;
+  /* Don't hand the swipe on to the page behind when the list ends —
+     on iOS that is what drags the whole screen about. */
+  overscroll-behavior:contain; -webkit-overflow-scrolling:touch;
+  /* The rows carry a soft shadow, which a scroll box would clip; the
+     negative margin gives it back without moving the cards. */
+  padding:3px 3px 20px; margin:-3px -3px 0;
+}
+/* The list is itself a flex column, and a flex child in a box with a
+   fixed height shrinks to fit it — thirty rows arrived crushed into
+   one screen, name over spec, with the gaps gone. They keep their own
+   height and the box scrolls instead. */
+.gt[data-step="tool"] .gt-tools > * { flex:0 0 auto; }
+/* "Taken just now" stays put at the foot, where it reads as a running
+   receipt rather than something you have to scroll to the bottom to
+   find. Capped, because a long shift could fill the screen with it. */
+.gt[data-step="tool"] .gt-tally {
+  flex:0 0 auto; margin-top:0; padding:12px 0 14px;
+  max-height:28vh; overflow-y:auto;
+}
 .gt-tool {
   /* The hold here is the keeper's only way in, so the phone's text
      selection and Copy bar must stay out of it entirely. */
@@ -2498,9 +2564,9 @@ const CSS = `
    so the two read as a stack of headers. Flush and gold, the bar's own
    rounded corners would have shown two gold triangles underneath it. */
 .gt-band {
-  margin:-6px -16px 18px; padding:13px 16px 15px;
+  margin:-6px -16px 12px; padding:10px 16px 12px;
   border-radius:0 0 16px 16px;
-  display:flex; flex-direction:column; gap:11px;
+  display:flex; flex-direction:column; gap:9px;
 }
 .gt-band-top { display:flex; align-items:center; gap:10px; min-height:24px; }
 .gt-band-tag {
@@ -2509,8 +2575,8 @@ const CSS = `
 }
 .gt-band-main { display:flex; align-items:center; gap:13px; }
 .gt-band-ico {
-  flex:none; width:46px; height:46px; border-radius:13px;
-  display:grid; place-items:center; font-size:23px;
+  flex:none; width:40px; height:40px; border-radius:11px;
+  display:grid; place-items:center; font-size:20px;
   background:rgba(255,255,255,.18);
 }
 .gt-band-dot {
@@ -2519,7 +2585,7 @@ const CSS = `
 }
 .gt-band-text { min-width:0; display:flex; flex-direction:column; gap:3px; }
 .gt-band-text strong {
-  font-size:22px; font-weight:800; letter-spacing:-.45px; line-height:1.14;
+  font-size:19.5px; font-weight:800; letter-spacing:-.4px; line-height:1.14;
   overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
 }
 .gt-band-text em { font-style:normal; font-size:12.5px; font-weight:600; }
