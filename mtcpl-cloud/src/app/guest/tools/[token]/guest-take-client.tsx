@@ -2144,8 +2144,17 @@ const CSS = `
   display:flex; align-items:center; gap:9px; padding:0 13px; margin-bottom:10px;
   background:var(--card); border:1.5px solid var(--line); border-radius:8px;
 }
+/* SIXTEEN PIXELS, and not one less. Safari on iPhone zooms the whole
+   page in when you focus a field whose text is under 16px, and it does
+   not always zoom back out when you leave it. That was survivable
+   while the page scrolled — you could pinch and pan your way back. It
+   is not survivable now that this screen is pinned to one viewport:
+   Daksh tapped the search box and the shelf stayed blown up afterwards
+   with the rows pushed off the side.
+   The keeper's own fields next door have been 16px for this reason
+   since they were written; this box was the one that was not. */
 .gt-search input { flex:1; min-width:0; border:none; outline:none; background:none;
-  font:inherit; font-size:15px; padding:11px 0; color:var(--ink); }
+  font:inherit; font-size:16px; padding:10px 0; color:var(--ink); }
 .gt-search button { background:none; border:none; color:var(--dim); font-size:15px; cursor:pointer; }
 .gt-tools { display:flex; flex-direction:column; gap:11px; }
 /* Clearance for the keeper's floating button, so the last tool on the
@@ -2182,7 +2191,12 @@ const CSS = `
 .gt[data-step="tool"] > .gt-kept,
 .gt[data-step="tool"] > .gt-err { flex:0 0 auto; }
 .gt[data-step="tool"] > .gt-body {
-  flex:1 1 auto; min-height:0; display:flex; flex-direction:column;
+  /* width:100% is not belt and braces. The body carries margin:0 auto
+     to centre itself on a tablet, and a flex item with an auto margin
+     across the flex axis stops stretching — so the moment this became
+     a flex child it shrank to the width of its own content and sat
+     there with six pixels of cream down each side. */
+  flex:1 1 auto; min-height:0; width:100%; display:flex; flex-direction:column;
 }
 /* min-height:0 on both the body and the list: without it a flex item
    refuses to shrink below its content, the column grows past the
@@ -2190,6 +2204,16 @@ const CSS = `
 .gt[data-step="tool"] .gt-band,
 .gt[data-step="tool"] .gt-search,
 .gt[data-step="tool"] .gt-blank { flex:0 0 auto; }
+/* Edge to edge, with the gutter INSIDE the scroll box rather than
+   around it. Two things fall out of that, both of which Daksh asked
+   for after the first build: a swipe that lands on the cream beside a
+   card scrolls the shelf instead of doing nothing, and the cards get
+   six more pixels of width each side because 16px of page margin
+   becomes 10px of list padding. */
+.gt[data-step="tool"] > .gt-body { padding-left:0; padding-right:0; }
+.gt[data-step="tool"] .gt-band { margin-left:0; margin-right:0; }
+.gt[data-step="tool"] .gt-search,
+.gt[data-step="tool"] .gt-blank { margin-left:10px; margin-right:10px; }
 .gt[data-step="tool"] .gt-tools {
   flex:1 1 auto; min-height:0; overflow-y:auto;
   /* Don't hand the swipe on to the page behind when the list ends —
@@ -2197,7 +2221,7 @@ const CSS = `
   overscroll-behavior:contain; -webkit-overflow-scrolling:touch;
   /* The rows carry a soft shadow, which a scroll box would clip; the
      negative margin gives it back without moving the cards. */
-  padding:3px 3px 20px; margin:-3px -3px 0;
+  padding:3px 10px 20px; margin:-3px 0 0;
 }
 /* The list is itself a flex column, and a flex child in a box with a
    fixed height shrinks to fit it — thirty rows arrived crushed into
@@ -2208,7 +2232,7 @@ const CSS = `
    receipt rather than something you have to scroll to the bottom to
    find. Capped, because a long shift could fill the screen with it. */
 .gt[data-step="tool"] .gt-tally {
-  flex:0 0 auto; margin-top:0; padding:12px 0 14px;
+  flex:0 0 auto; margin:0 10px; padding:12px 0 14px;
   max-height:28vh; overflow-y:auto;
 }
 .gt-tool {
