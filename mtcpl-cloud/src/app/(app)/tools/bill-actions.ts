@@ -49,7 +49,19 @@ import { moveRefusal, type MoveOutcome } from "@/lib/cnc-tool-stock";
 import { normKey, normSupplier } from "@/lib/cnc-tool-bill-match";
 
 export type BillActionResult =
-  | { ok: true; message: string; billId: string; added: number; created: number; skipped: number; failed: string[] }
+  | {
+      ok: true; message: string; billId: string;
+      added: number; created: number; skipped: number;
+      /** Stock that did NOT reach the shelf. The keeper has to add these
+       *  by hand, so they are shouted about. */
+      failed: string[];
+      /** The bill's own paper trail failed to save, though the stock is
+       *  on the shelf. Nov 2026: this used to be pushed into `failed`,
+       *  under the words "These did NOT go in — add them by hand", which
+       *  tells the keeper to do the one thing that would double the
+       *  stock. Opposite problems need opposite instructions. */
+      recordWarning: string | null;
+    }
   | { ok: false; error: string };
 
 /** The bucket the paper lives in (mig 237). Private, unlike tool photos. */
@@ -58,6 +70,44 @@ const BILL_DOC_MIME = new Set([
   "image/jpeg", "image/png", "image/webp", "image/gif", "application/pdf",
 ]);
 const BILL_DOC_MAX = 10 * 1024 * 1024;
+
+/**
+ * One row of cnc_tool_bill_lines, with EVERY column named every time.
+ *
+ * What it cost to not have this, 28 Nov 2026: the skip branch below
+ * built a 16-key object and the posted branch a 19-key one, and both
+ * went to PostgREST in a single bulk insert. PostgREST does not refuse
+ * a ragged batch. It takes the UNION of the keys and fills what a row
+ * is missing with NULL — not with the column's default. `created_tool`
+ * is NOT NULL, so three skipped lines killed the whole statement with
+ * 23502, and all seven lines of a ₹1.8 lakh bill were lost while the
+ * 140 pcs they described were already on the shelf. The bill still
+ * reads "posted" with nothing under it.
+ *
+ * Every field here is required on purpose. The compiler now refuses the
+ * shape that did it, which is the only guard that cannot be forgotten.
+ */
+type BillLineRow = {
+  bill_id: string;
+  line_no: number;
+  raw_text: string;
+  raw_qty: number | null;
+  raw_unit: string | null;
+  rate: number | null;
+  amount: number | null;
+  hsn: string | null;
+  tool_id: string | null;
+  qty: number | null;
+  outcome: string;
+  match_score: number | null;
+  ai_tool_id: string | null;
+  ai_suggested_name: string | null;
+  ai_note: string | null;
+  created_tool: boolean;
+  movement_id: string | null;
+  decided_by: string;
+  decided_at: string;
+};
 
 /** What the reviewer decided about one printed line. */
 export type LineDecision = {
@@ -235,7 +285,7 @@ export async function postToolBillAction(fd: FormData): Promise<BillActionResult
   let created = 0;
   const failed: string[] = [];
   const learned: Array<{ toolId: string; raw: string }> = [];
-  const lineRows: Array<Record<string, unknown>> = [];
+  const lineRows: BillLineRow[] = [];
 
   for (const d of decisions) {
     const qty = Number(d.qty);
@@ -248,7 +298,9 @@ export async function postToolBillAction(fd: FormData): Promise<BillActionResult
         raw_qty: Number.isFinite(qty) ? qty : null, raw_unit: d.unit,
         rate: d.rate, amount: d.amount, hsn: d.hsn,
         tool_id: null, qty: null, outcome: "skipped",
-        match_score: null, ai_tool_id: d.ai_tool_id, ai_note: d.ai_reason,
+        match_score: null, ai_tool_id: d.ai_tool_id,
+        ai_suggested_name: null, ai_note: d.ai_reason,
+        created_tool: false, movement_id: null,
         decided_by: profile.id, decided_at: new Date().toISOString(),
       });
       continue;
@@ -327,8 +379,9 @@ export async function postToolBillAction(fd: FormData): Promise<BillActionResult
       rate: d.rate, amount: d.amount, hsn: d.hsn,
       tool_id: toolId, qty,
       outcome: madeTool ? "new" : d.outcome === "skipped" ? "manual" : (d.outcome ?? "manual"),
-      match_score: d.score, ai_tool_id: d.ai_tool_id, ai_note: d.ai_reason,
+      match_score: d.score, ai_tool_id: d.ai_tool_id,
       ai_suggested_name: d.action === "create" ? (d.new_name || "").trim() : null,
+      ai_note: d.ai_reason,
       created_tool: madeTool,
       movement_id: res.movement_id ?? null,
       decided_by: profile.id, decided_at: new Date().toISOString(),
@@ -336,11 +389,29 @@ export async function postToolBillAction(fd: FormData): Promise<BillActionResult
   }
 
   // ── 5. The lines ────────────────────────────────────────────────
+  //
+  // The stock is already in and undoable line by line; a lost line row
+  // costs the paper trail, not the count. Say so rather than hiding it.
+  let recordWarning: string | null = null;
   if (lineRows.length > 0) {
     const { error: lErr } = await admin.from("cnc_tool_bill_lines").insert(lineRows);
-    // The stock is already in and undoable line by line; a lost line row
-    // costs the paper trail, not the count. Say so rather than hiding it.
-    if (lErr) failed.push(`the line record did not save (${lErr.message})`);
+    if (lErr) {
+      // A batch fails whole: one row the database dislikes takes every
+      // other line of the bill with it. Go again one at a time, so what
+      // CAN be recorded is, and so the complaint names the lines that
+      // are actually missing instead of the whole bill.
+      const lost: number[] = [];
+      for (const row of lineRows) {
+        const { error } = await admin.from("cnc_tool_bill_lines").insert(row);
+        if (error) lost.push(row.line_no);
+      }
+      if (lost.length > 0) {
+        recordWarning =
+          `the bill's own record is short — line${lost.length === 1 ? "" : "s"} ` +
+          `${lost.join(", ")} did not save (${lErr.message}). The stock IS on the ` +
+          `shelf; do NOT add it again.`;
+      }
+    }
   }
 
   // ── 6. Posted ───────────────────────────────────────────────────
@@ -397,6 +468,7 @@ export async function postToolBillAction(fd: FormData): Promise<BillActionResult
     created,
     skipped,
     failed: failed.length,
+    record_warning: recordWarning,
     model: header.model,
     confidence: header.confidence,
   });
@@ -416,6 +488,7 @@ export async function postToolBillAction(fd: FormData): Promise<BillActionResult
     created,
     skipped,
     failed,
+    recordWarning,
   };
 }
 

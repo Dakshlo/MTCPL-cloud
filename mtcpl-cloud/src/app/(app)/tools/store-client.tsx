@@ -188,12 +188,19 @@ export function StoreClient({
     startTransition(async () => {
       const r = await postToolBillAction(fd);
       if (!r.ok) { setErr(r.error); return; }
+      // Two different failures, and they want opposite actions out of
+      // the keeper. Stock that never reached the shelf has to be added
+      // by hand. A bill line that did not save must NOT be — the stock
+      // is already counted, and adding it again doubles it. These were
+      // one list until Dec 2026, under the words "add them by hand".
+      const notes: string[] = [];
       if (r.failed.length > 0) {
-        setErr(
-          `${r.message}. These did NOT go in — add them by hand: ` +
-          r.failed.join(" · "),
-        );
+        notes.push(`These did NOT go in — add them by hand: ${r.failed.join(" · ")}`);
       }
+      if (r.recordWarning) {
+        notes.push(`The stock is on the shelf, but ${r.recordWarning}`);
+      }
+      if (notes.length > 0) setErr(`${r.message}. ${notes.join("  ")}`);
       setDone({ at: Date.now(), text: r.message });
       router.refresh();
     });
