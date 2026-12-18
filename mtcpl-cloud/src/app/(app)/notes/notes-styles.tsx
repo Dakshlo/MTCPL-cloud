@@ -134,10 +134,10 @@ export function NotesStyles() {
    bottom edge, which is where writing actually happens. */
 
 .nb-bar {
-  display: flex; align-items: center; justify-content: space-between;
-  gap: 12px; min-height: 26px; margin-bottom: 20px;
+  display: flex; align-items: center; gap: 7px;
+  min-height: 26px; margin-bottom: 20px;
 }
-.nb-crumbs { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; }
+.nb-crumbs { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; margin-right: 8px; }
 .nb-crumb {
   border: none; background: none; cursor: pointer; padding: 2px 4px;
   border-radius: 5px; font: inherit; font-size: 11.5px; font-weight: 600; color: var(--muted);
@@ -313,6 +313,76 @@ export function NotesStyles() {
 }
 .nb-cta:hover:not(:disabled) { background: var(--gold-dark); }
 .nb-cta:disabled { opacity: 0.55; cursor: default; }
+
+/* ── The date on a page ────────────────────────────────────────── */
+.nb-due-wrap { position: relative; flex: 0 0 auto; margin-left: auto; }
+.nb-due {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 4px 9px; border: 1px solid var(--border); border-radius: 999px;
+  background: var(--surface); cursor: pointer;
+  font: inherit; font-size: 11.5px; font-weight: 700; color: var(--muted);
+  white-space: nowrap;
+}
+.nb-due:hover { border-color: var(--gold); color: var(--text); }
+.nb-due--set {
+  color: var(--text);
+  border-color: var(--gold);
+  background: color-mix(in srgb, var(--gold) 14%, transparent);
+}
+/* A date that has passed stops being decoration. */
+.nb-due--late {
+  color: #b91c1c; border-color: rgba(185,28,28,0.45);
+  background: rgba(220,38,38,0.1);
+}
+
+.nb-duebox {
+  position: absolute; top: 30px; right: 0; z-index: 40; width: 232px;
+  padding: 10px; background: var(--surface);
+  border: 1px solid var(--border); border-radius: 12px;
+  box-shadow: 0 16px 44px rgba(15,23,42,0.18);
+  text-align: left;
+}
+.nb-duequick { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; margin-bottom: 8px; }
+.nb-duequick button {
+  padding: 7px 2px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--bg); cursor: pointer;
+  font: inherit; font-size: 11px; font-weight: 700; color: var(--text);
+}
+.nb-duequick button:hover { border-color: var(--gold); background: color-mix(in srgb, var(--gold) 12%, transparent); }
+.nb-dueinput {
+  width: 100%; padding: 8px 10px; border: 1px solid var(--border);
+  border-radius: 9px; background: var(--bg); color: var(--text);
+  /* 16px or iOS zooms the page when the field takes focus. */
+  font: inherit; font-size: 16px;
+}
+.nb-duenote { margin: 8px 2px 0; font-size: 10.5px; line-height: 1.5; color: var(--muted); }
+.nb-duegone {
+  width: 100%; margin-top: 8px; padding: 7px; border: none;
+  border-top: 1px solid var(--border); border-radius: 0; background: none;
+  cursor: pointer; font: inherit; font-size: 11.5px; font-weight: 700; color: #b91c1c;
+}
+
+/* The same fact, small, beside the name in the tree. */
+.nb-due-dot {
+  flex: 0 0 auto; padding: 1px 6px; border-radius: 999px;
+  background: color-mix(in srgb, var(--gold) 20%, transparent);
+  color: var(--text); font-size: 9.5px; font-weight: 800; white-space: nowrap;
+}
+.nb-due-dot--late { background: rgba(220,38,38,0.16); color: #b91c1c; }
+
+/* ── Undo / redo ───────────────────────────────────────────────── */
+.nb-undo { display: flex; gap: 1px; flex: 0 0 auto; }
+.nb-undo button {
+  width: 25px; height: 25px; border: none; border-radius: 6px;
+  background: none; cursor: pointer; color: var(--muted);
+  font-size: 14px; line-height: 1; padding: 0;
+}
+.nb-undo button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--gold) 16%, transparent); color: var(--text);
+}
+/* Greyed, not hidden: an arrow that vanishes when there is nothing to
+   undo moves the buttons beside it every time you type. */
+.nb-undo button:disabled { opacity: 0.25; cursor: default; }
 
 /* ── The ⋯ menu ────────────────────────────────────────────────── */
 .nb-menu-wrap { position: relative; flex: 0 0 auto; }

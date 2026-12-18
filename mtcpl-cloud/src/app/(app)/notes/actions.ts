@@ -10,13 +10,19 @@
  * policies, so these actions hold the whole boundary themselves and
  * there is no second line behind them. A missing filter here is the
  * bug, not a degraded one.
+ *
+ * Nothing here calls revalidatePath. It used to, on every create,
+ * rename, icon and delete, and it bought nothing: the browser already
+ * holds the tree and updates it itself, and /notes is force-dynamic
+ * so a real page load always reads the database anyway. What it did
+ * cost was the whole client router cache — one icon change and every
+ * later navigation in the app had to be fetched again.
  */
 
-import { revalidatePath } from "next/cache";
 import { requireAuth } from "@/lib/auth";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { canUseNotes } from "@/lib/notes-access";
-import { BLOCK_TYPES, UNTITLED, parsePrefs, type Block, type BlockType, type NotePrefs } from "@/lib/notes";
+import { BLOCK_TYPES, UNTITLED, dayToInstant, parsePrefs, type Block, type BlockType, type NotePrefs } from "@/lib/notes";
 
 type Ok<T> = { ok: true } & T;
 type Err = { ok: false; error: string };
@@ -68,7 +74,6 @@ export async function createNoteAction(
   }).select("id").single();
 
   if (error || !data) return { ok: false, error: error?.message ?? "Could not create the page." };
-  revalidatePath("/notes");
   return { ok: true, id: data.id };
 }
 
@@ -114,7 +119,6 @@ export async function renameNoteAction(id: string, title: string): Promise<Ok<ob
     .update({ title: (title ?? "").slice(0, 300), updated_at: new Date().toISOString() })
     .eq("id", id).eq("owner_id", profile.id);
   if (error) return { ok: false, error: error.message };
-  revalidatePath("/notes");
   return { ok: true };
 }
 
@@ -126,7 +130,6 @@ export async function setNoteIconAction(id: string, icon: string | null): Promis
     .update({ icon: icon ? icon.slice(0, 8) : null, updated_at: new Date().toISOString() })
     .eq("id", id).eq("owner_id", profile.id);
   if (error) return { ok: false, error: error.message };
-  revalidatePath("/notes");
   return { ok: true };
 }
 
@@ -162,7 +165,6 @@ export async function deleteNoteAction(id: string): Promise<Ok<{ removed: number
 
   const { error } = await admin.from("notes").delete().eq("id", id).eq("owner_id", profile.id);
   if (error) return { ok: false, error: error.message };
-  revalidatePath("/notes");
   return { ok: true, removed: doomed.size };
 }
 
@@ -229,7 +231,6 @@ export async function moveNoteAction(
     if (error) return { ok: false, error: error.message };
   }
 
-  revalidatePath("/notes");
   return { ok: true };
 }
 
@@ -237,15 +238,15 @@ export async function moveNoteAction(
  *  every note's body with the tree. */
 export async function openNoteAction(
   id: string,
-): Promise<Ok<{ title: string; icon: string | null; body: unknown }> | Err> {
+): Promise<Ok<{ title: string; icon: string | null; body: unknown; dueAt: string | null }> | Err> {
   const profile = await gate();
   if (!profile) return { ok: false, error: "Not allowed." };
   const admin = createAdminSupabaseClient();
   const { data, error } = await admin.from("notes")
-    .select("title, icon, body").eq("id", id).eq("owner_id", profile.id).maybeSingle();
+    .select("title, icon, body, due_at").eq("id", id).eq("owner_id", profile.id).maybeSingle();
   if (error) return { ok: false, error: error.message };
   if (!data) return { ok: false, error: "That page is gone." };
-  return { ok: true, title: data.title ?? UNTITLED, icon: data.icon ?? null, body: data.body };
+  return { ok: true, title: data.title ?? UNTITLED, icon: data.icon ?? null, body: data.body, dueAt: data.due_at ?? null };
 }
 
 
@@ -273,4 +274,42 @@ export async function saveNotePrefsAction(
 
   if (error) return { ok: false, error: error.message };
   return { ok: true, prefs: clean };
+}
+
+
+/**
+ * Put a date on a page, or take it off.
+ *
+ * `day` is "YYYY-MM-DD" or null. Both due_at and remind_at are set to
+ * the same instant: v1 pings on the morning the thing is due, and a
+ * second knob for "how long before" is a setting to explain for a
+ * feature nobody has used yet.
+ *
+ * reminded_at is cleared on every change. Without that, moving a date
+ * forward on a page that has already pinged would never ping again —
+ * the sweep would see it was done and skip it, and he would trust a
+ * reminder that silently stopped coming.
+ */
+export async function setNoteDueAction(
+  id: string,
+  day: string | null,
+): Promise<Ok<{ dueAt: string | null }> | Err> {
+  const profile = await gate();
+  if (!profile) return { ok: false, error: "Not allowed." };
+
+  let dueAt: string | null = null;
+  if (day) {
+    dueAt = dayToInstant(day);
+    if (!dueAt) return { ok: false, error: "That date did not make sense." };
+  }
+
+  const admin = createAdminSupabaseClient();
+  const { error } = await admin
+    .from("notes")
+    .update({ due_at: dueAt, remind_at: dueAt, reminded_at: null })
+    .eq("id", id)
+    .eq("owner_id", profile.id);
+
+  if (error) return { ok: false, error: error.message };
+  return { ok: true, dueAt };
 }

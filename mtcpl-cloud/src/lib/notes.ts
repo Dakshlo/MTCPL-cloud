@@ -32,6 +32,8 @@ export type NoteRow = {
   icon: string | null;
   position: number;
   updated_at: string;
+  /** The day this page is for, if it has one. See "Reminders" below. */
+  due_at: string | null;
 };
 
 /** A note with its body — only ever the one being edited. */
@@ -157,4 +159,66 @@ export function parsePrefs(raw: unknown): NotePrefs {
   const font = NOTE_FONTS.includes(o.font as NoteFont) ? (o.font as NoteFont) : DEFAULT_PREFS.font;
   const size = NOTE_SIZES.includes(o.size as NoteSize) ? (o.size as NoteSize) : DEFAULT_PREFS.size;
   return { font, size, wide: o.wide === true };
+}
+
+/* ── Reminders ────────────────────────────────────────────────────
+ *
+ * A page can carry a date. On the morning of that date its owner gets
+ * a WhatsApp — see lib/wa-note-reminder and /api/notes-reminders/run.
+ *
+ * The date is a DAY, not a moment. "Parlai pump land" is due on the
+ * 4th; it is not due at 14:07. Storing a day as a timestamp needs a
+ * zone to be meaningful, and the only zone that matters here is the
+ * one the yard works in, so a day is pinned to midnight IST and read
+ * back the same way. Pin it to UTC midnight instead and a date set in
+ * the evening comes back as the day before.
+ */
+
+/** Indian Standard Time, which has no daylight saving to chase. */
+const IST_OFFSET_MIN = 5 * 60 + 30;
+
+/** "2026-12-25" → the instant that day begins in India, as ISO UTC. */
+export function dayToInstant(ymd: string): string | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd.trim());
+  if (!m) return null;
+  const [, y, mo, d] = m;
+  const utcMidnight = Date.UTC(Number(y), Number(mo) - 1, Number(d));
+  const t = utcMidnight - IST_OFFSET_MIN * 60_000;
+  return Number.isFinite(t) ? new Date(t).toISOString() : null;
+}
+
+/** The reverse, for putting the stored value back in a date field. */
+export function instantToDay(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return "";
+  const shifted = new Date(t + IST_OFFSET_MIN * 60_000);
+  return shifted.toISOString().slice(0, 10);
+}
+
+/** Today in India, as a date-field value. */
+export function todayInIndia(): string {
+  return new Date(Date.now() + IST_OFFSET_MIN * 60_000).toISOString().slice(0, 10);
+}
+
+/** How a due date reads on a chip: "Today", "Tomorrow", "4 Jul". */
+export function dueLabel(iso: string | null | undefined): string {
+  const day = instantToDay(iso);
+  if (!day) return "";
+  const today = todayInIndia();
+  if (day === today) return "Today";
+  const diff = Math.round((Date.parse(day) - Date.parse(today)) / 86_400_000);
+  if (diff === 1) return "Tomorrow";
+  if (diff === -1) return "Yesterday";
+  const d = new Date(`${day}T00:00:00Z`);
+  const month = d.toLocaleString("en-GB", { month: "short", timeZone: "UTC" });
+  const base = `${d.getUTCDate()} ${month}`;
+  // The year only earns its space once it is not this one.
+  return d.getUTCFullYear() === new Date().getUTCFullYear() ? base : `${base} ${d.getUTCFullYear()}`;
+}
+
+/** Past its day — the chip turns red and the wording changes. */
+export function isOverdue(iso: string | null | undefined): boolean {
+  const day = instantToDay(iso);
+  return !!day && day < todayInIndia();
 }

@@ -18,17 +18,26 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  UNTITLED, childrenOf, newBlock, parseBlocks, trailOf,
+  UNTITLED, childrenOf, dueLabel, instantToDay, isOverdue, newBlock,
+  parseBlocks, todayInIndia, trailOf,
   type Block, type NoteFont, type NotePrefs, type NoteRow, type NoteSize,
 } from "@/lib/notes";
 import {
   createNoteAction, deleteNoteAction, openNoteAction,
-  saveNoteAction, saveNotePrefsAction, setNoteIconAction,
+  saveNoteAction, saveNotePrefsAction, setNoteDueAction, setNoteIconAction,
 } from "./actions";
 import { BlockEditor } from "./block-editor";
 import { NotesStyles } from "./notes-styles";
 
 const SAVE_AFTER_MS = 900;
+/** Keystrokes closer together than this join one undo step. */
+const COALESCE_MS = 1000;
+/** Deep enough to walk back a session, short enough to stay cheap —
+ *  a step holds the whole page, so this is the real memory cost. */
+const HISTORY_DEPTH = 120;
+
+/** One step back: a page is its title and its blocks together. */
+type Snap = { title: string; blocks: Block[] };
 
 /** Enough to label a notebook, few enough to pick from without a
  *  search box. A full emoji picker is a library; this is a row. */
@@ -66,7 +75,11 @@ export function NotesClient({
   const [q, setQ] = useState("");
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [iconPickerFor, setIconPickerFor] = useState<string | null>(null);
+  const [dueAt, setDueAt] = useState<string | null>(null);
+  const [dueOpen, setDueOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  /** Only to re-render the arrows; the stack itself lives in a ref. */
+  const [histAt, setHistAt] = useState(0);
 
   // Refs, not state: the debounce and the flush read these from inside
   // a timer, where a stale closure would save the previous page's text
@@ -78,6 +91,76 @@ export function NotesClient({
   live.current = { openId, title, blocks, prefs };
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saving = useRef<Promise<void> | null>(null);
+
+  /**
+   * Undo and redo.
+   *
+   * Written here rather than left to the browser's own undo, which a
+   * block editor breaks: the browser remembers edits to ONE
+   * contenteditable, so its undo cannot bring back a line you deleted
+   * with Backspace (a different element now) or a heading the "# "
+   * shortcut converted, and pressing it after those leaves the page
+   * and React's state disagreeing about what is on screen.
+   *
+   * A step is the title and the blocks together, because they are one
+   * page and a save writes both.
+   *
+   * Typing is coalesced: a snapshot is only taken when a second has
+   * passed since the last one, so undo steps back a phrase rather
+   * than a letter. Structure changes — a new block, a delete, a type
+   * change — always take one, since those are the edits people most
+   * want back.
+   */
+  const hist = useRef({ past: [] as Snap[], future: [] as Snap[], at: 0 });
+  const histLast = useRef<Snap | null>(null);
+  /** Set while undo/redo is writing, so its own write is not recorded
+   *  as a new edit — that would make undo impossible to escape. */
+  const applying = useRef(false);
+
+  const resetHistory = useCallback((snap: Snap | null) => {
+    hist.current = { past: [], future: [], at: 0 };
+    histLast.current = snap;
+    setHistAt((v) => v + 1);
+  }, []);
+
+  useEffect(() => {
+    if (applying.current) { applying.current = false; return; }
+    const prev = histLast.current;
+    histLast.current = { title, blocks };
+    if (!prev) return;                       // first paint of a page
+    if (prev.title === title && prev.blocks === blocks) return;
+
+    const h = hist.current;
+    const now = Date.now();
+    const sameShape =
+      prev.blocks.length === blocks.length &&
+      prev.blocks.every((b, i) => b.id === blocks[i].id && b.type === blocks[i].type);
+    if (!sameShape || now - h.at > COALESCE_MS) {
+      h.past.push(prev);
+      if (h.past.length > HISTORY_DEPTH) h.past.shift();
+      h.future.length = 0;
+      setHistAt((v) => v + 1);
+    }
+    h.at = now;
+  }, [title, blocks]);
+
+  const step = useCallback((back: boolean) => {
+    const h = hist.current;
+    const from = back ? h.past : h.future;
+    if (from.length === 0) return;
+    const to = back ? h.future : h.past;
+    const snap = from.pop() as Snap;
+    to.push({ title: live.current.title, blocks: live.current.blocks });
+    applying.current = true;
+    histLast.current = snap;
+    setTitle(snap.title);
+    setBlocks(snap.blocks);
+    setHistAt((v) => v + 1);
+    markDirtyRef.current();
+  }, []);
+  // markDirty is defined below; the ref keeps `step` out of its
+  // dependency list so the arrows do not get a new identity per keystroke.
+  const markDirtyRef = useRef<() => void>(() => {});
 
   const flush = useCallback(async () => {
     if (timer.current) { clearTimeout(timer.current); timer.current = null; }
@@ -104,6 +187,7 @@ export function NotesClient({
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => { void flush(); }, SAVE_AFTER_MS);
   }, [flush]);
+  markDirtyRef.current = markDirty;
 
   // A closed laptop is the commonest way to lose a paragraph.
   useEffect(() => {
@@ -120,14 +204,22 @@ export function NotesClient({
   // is not an answer.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+      if (!(e.metaKey || e.ctrlKey)) return;
+      const k = e.key.toLowerCase();
+      if (k === "s") {
         e.preventDefault();
         void flush();
+        return;
       }
+      // preventDefault matters as much as the handler: without it the
+      // browser runs its own undo on the contenteditable as well, and
+      // the two fight over the same line.
+      if (k === "z" && !e.shiftKey) { e.preventDefault(); step(true); return; }
+      if ((k === "z" && e.shiftKey) || k === "y") { e.preventDefault(); step(false); return; }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [flush]);
+  }, [flush, step]);
 
   const open = useCallback(async (id: string) => {
     if (id === live.current.openId) return;
@@ -136,11 +228,17 @@ export function NotesClient({
     const r = await openNoteAction(id);
     setBusy(false);
     if (!r.ok) { setErr(r.error); return; }
+    const freshTitle = r.title === UNTITLED ? "" : r.title;
+    const freshBlocks = parseBlocks(r.body);
+    // A page's history is its own. Carrying it across would let undo
+    // on one page paste the previous page's words into it.
+    resetHistory({ title: freshTitle, blocks: freshBlocks });
     setOpenId(id);
     setTreeOpen(false);
-    setTitle(r.title === UNTITLED ? "" : r.title);
+    setTitle(freshTitle);
     setIcon(r.icon);
-    setBlocks(parseBlocks(r.body));
+    setDueAt(r.dueAt);
+    setBlocks(freshBlocks);
     setStatus("idle");
     setErr(null);
   }, [flush]);
@@ -154,14 +252,18 @@ export function NotesClient({
     const row: NoteRow = {
       id: r.id, parent_id: parentId, title: "", icon: null,
       position: Number.MAX_SAFE_INTEGER, updated_at: new Date().toISOString(),
+      due_at: null,
     };
     setNotes((ns) => [...ns, row]);
     if (parentId) setCollapsed((c) => { const n = new Set(c); n.delete(parentId); return n; });
+    const blank = [newBlock()];
+    resetHistory({ title: "", blocks: blank });
     setOpenId(r.id);
     setTreeOpen(false);
     setTitle("");
     setIcon(null);
-    setBlocks([newBlock()]);
+    setDueAt(null);
+    setBlocks(blank);
     setStatus("idle");
     // Straight into the title: a new page with the caret nowhere is a
     // page you have to go and click before you can use it.
@@ -240,6 +342,23 @@ export function NotesClient({
     if (!r.ok) setErr(r.error);
   }, []);
 
+  /**
+   * Put a date on this page, or take it off.
+   *
+   * The tree row is updated too, so the chip beside the name moves at
+   * the same moment as the one in the bar — two places showing the
+   * same fact must never disagree, least of all about a deadline.
+   */
+  const chooseDue = useCallback(async (day: string | null) => {
+    const id = live.current.openId;
+    if (!id) return;
+    const r = await setNoteDueAction(id, day);
+    if (!r.ok) { setErr(r.error); return; }
+    setDueAt(r.dueAt);
+    setNotes((ns) => ns.map((x) => (x.id === id ? { ...x, due_at: r.dueAt } : x)));
+    setDueOpen(false);
+  }, []);
+
   const trail = openId ? trailOf(notes, openId) : [];
 
   const renderTree = (parentId: string | null, depth: number): React.ReactNode =>
@@ -269,6 +388,14 @@ export function NotesClient({
               <button type="button" className="nb-item-face" onClick={() => void open(n.id)} title={n.title || UNTITLED}>
                 <span className="nb-item-ico" aria-hidden>{n.icon ?? "📄"}</span>
                 <span className="nb-item-name">{n.title?.trim() || UNTITLED}</span>
+                {n.due_at && (
+                  <span
+                    className={`nb-due-dot${isOverdue(n.due_at) ? " nb-due-dot--late" : ""}`}
+                    title={`Due ${dueLabel(n.due_at)}`}
+                  >
+                    {dueLabel(n.due_at)}
+                  </span>
+                )}
               </button>
               <button type="button" className="nb-item-add" title="Add a page inside this one"
                 onClick={() => void addPage(n.id)}>+</button>
@@ -378,6 +505,43 @@ export function NotesClient({
                   </span>
                 ))}
               </div>
+              <div className="nb-due-wrap">
+                <button
+                  type="button"
+                  className={`nb-due${dueAt ? " nb-due--set" : ""}${isOverdue(dueAt) ? " nb-due--late" : ""}`}
+                  onClick={() => setDueOpen((v) => !v)}
+                  aria-expanded={dueOpen}
+                >
+                  ⏰ {dueAt ? dueLabel(dueAt) : "Remind me"}
+                </button>
+                {dueOpen && (
+                  <DuePicker
+                    dueAt={dueAt}
+                    choose={(d) => void chooseDue(d)}
+                    close={() => setDueOpen(false)}
+                  />
+                )}
+              </div>
+              <div className="nb-undo" data-at={histAt}>
+                <button
+                  type="button"
+                  onClick={() => step(true)}
+                  disabled={hist.current.past.length === 0}
+                  title="Undo (Ctrl+Z)"
+                  aria-label="Undo"
+                >
+                  ↶
+                </button>
+                <button
+                  type="button"
+                  onClick={() => step(false)}
+                  disabled={hist.current.future.length === 0}
+                  title="Redo (Ctrl+Shift+Z)"
+                  aria-label="Redo"
+                >
+                  ↷
+                </button>
+              </div>
               <SaveLight status={status} />
               <div className="nb-menu-wrap">
                 <button
@@ -402,14 +566,10 @@ export function NotesClient({
                   {icon ?? "📄"}
                 </button>
                 {iconPickerFor && (
-                  <div className="nb-icons">
-                    {ICONS.map((e) => (
-                      <button key={e} type="button" onClick={() => void chooseIcon(e)}>{e}</button>
-                    ))}
-                    <button type="button" className="nb-icons-clear" onClick={() => void chooseIcon(null)}>
-                      Clear
-                    </button>
-                  </div>
+                  <IconPicker
+                    choose={(e) => void chooseIcon(e)}
+                    close={() => setIconPickerFor(null)}
+                  />
                 )}
               </div>
               <input
@@ -458,9 +618,131 @@ function QuietAppNav() {
     const shell = document.querySelector(".app-shell");
     if (!shell) return;
     shell.classList.add("notes-focus");
-    return () => shell.classList.remove("notes-focus");
+
+    /**
+     * Unfold the menu the INSTANT a link is pressed, not when the next
+     * page arrives.
+     *
+     * Leaving the notepad felt broken and it was not slow: the
+     * dashboard takes about a second and a half to come back from
+     * anywhere in this app — measured the same from /blocks and
+     * /temples. The difference here was that the menu was hidden, so
+     * for that whole second nothing on screen moved at all and the
+     * only sign of life was the loading bar.
+     *
+     * Putting the menu back on the press means the drawer closes, the
+     * highlight moves to where you are going, and the wait reads the
+     * way it does on every other page. React removes the class again
+     * on unmount; doing it twice is harmless.
+     */
+    const leaving = (e: Event) => {
+      const link = (e.target as HTMLElement | null)?.closest?.("a[href]");
+      if (!link) return;
+      const href = link.getAttribute("href") ?? "";
+      if (!href.startsWith("/") || href === "/notes") return;
+      shell.classList.remove("notes-focus");
+    };
+    document.addEventListener("pointerdown", leaving, true);
+
+    return () => {
+      document.removeEventListener("pointerdown", leaving, true);
+      shell.classList.remove("notes-focus");
+    };
   }, []);
   return null;
+}
+
+/**
+ * Close on a click outside, or on Escape.
+ *
+ * Every little panel on this page needs the same rule and the icon
+ * picker did not have it: it could only be shut by finding its own
+ * button again, which is behind the panel. One hook so the next
+ * popover cannot forget.
+ *
+ * The listener is attached on a timeout because the click that OPENED
+ * the panel is still travelling up the document — bind it now and the
+ * panel closes on the very click that asked for it.
+ */
+function useDismiss(close: () => void) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const away = (e: MouseEvent) => {
+      if (box.current && !box.current.contains(e.target as Node)) close();
+    };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
+    const t = window.setTimeout(() => document.addEventListener("mousedown", away), 0);
+    document.addEventListener("keydown", esc);
+    return () => {
+      window.clearTimeout(t);
+      document.removeEventListener("mousedown", away);
+      document.removeEventListener("keydown", esc);
+    };
+  }, [close]);
+  return box;
+}
+
+function IconPicker({ choose, close }: { choose: (e: string | null) => void; close: () => void }) {
+  const box = useDismiss(close);
+  return (
+    <div className="nb-icons" ref={box}>
+      {ICONS.map((e) => (
+        <button key={e} type="button" onClick={() => choose(e)}>{e}</button>
+      ))}
+      <button type="button" className="nb-icons-clear" onClick={() => choose(null)}>
+        Clear
+      </button>
+    </div>
+  );
+}
+
+/**
+ * Pick the day this page is for.
+ *
+ * Three taps for the three answers people actually give — today,
+ * tomorrow, next week — and a date field for everything else. A
+ * calendar grid built by hand would be prettier and worse: the
+ * browser's own date field already speaks his phone's language and
+ * opens the picker he knows.
+ */
+function DuePicker({
+  dueAt, choose, close,
+}: {
+  dueAt: string | null;
+  choose: (day: string | null) => void;
+  close: () => void;
+}) {
+  const box = useDismiss(close);
+  const today = todayInIndia();
+  const plus = (n: number) =>
+    new Date(Date.parse(today) + n * 86_400_000).toISOString().slice(0, 10);
+
+  return (
+    <div className="nb-duebox" ref={box}>
+      <div className="nb-menu-label">Remind me on</div>
+      <div className="nb-duequick">
+        <button type="button" onClick={() => choose(today)}>Today</button>
+        <button type="button" onClick={() => choose(plus(1))}>Tomorrow</button>
+        <button type="button" onClick={() => choose(plus(7))}>Next week</button>
+      </div>
+      <input
+        type="date"
+        className="nb-dueinput"
+        value={instantToDay(dueAt)}
+        min="2020-01-01"
+        onChange={(e) => { if (e.target.value) choose(e.target.value); }}
+        aria-label="Pick a date"
+      />
+      <p className="nb-duenote">
+        A WhatsApp that morning, to you only.
+      </p>
+      {dueAt && (
+        <button type="button" className="nb-duegone" onClick={() => choose(null)}>
+          Remove the date
+        </button>
+      )}
+    </div>
+  );
 }
 
 const FONT_LABELS: Record<NoteFont, { name: string; hint: string }> = {
@@ -485,25 +767,7 @@ function PrefsMenu({
   setPref: (p: Partial<NotePrefs>) => void | Promise<void>;
   close: () => void;
 }) {
-  // Click anywhere else, or press Escape, and it goes away — a menu
-  // you can only shut by finding its own button again is a menu that
-  // sits over the words.
-  const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const away = (e: MouseEvent) => {
-      if (box.current && !box.current.contains(e.target as Node)) close();
-    };
-    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
-    // Defer: the click that OPENED the menu is still travelling.
-    const t = window.setTimeout(() => document.addEventListener("mousedown", away), 0);
-    document.addEventListener("keydown", esc);
-    return () => {
-      window.clearTimeout(t);
-      document.removeEventListener("mousedown", away);
-      document.removeEventListener("keydown", esc);
-    };
-  }, [close]);
-
+  const box = useDismiss(close);
   return (
     <div className="nb-menu" ref={box} role="menu">
       <div className="nb-menu-label">Font</div>
