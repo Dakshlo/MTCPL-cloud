@@ -19,11 +19,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   UNTITLED, childrenOf, newBlock, parseBlocks, trailOf,
-  type Block, type NoteRow,
+  type Block, type NoteFont, type NotePrefs, type NoteRow, type NoteSize,
 } from "@/lib/notes";
 import {
   createNoteAction, deleteNoteAction, openNoteAction,
-  saveNoteAction, setNoteIconAction,
+  saveNoteAction, saveNotePrefsAction, setNoteIconAction,
 } from "./actions";
 import { BlockEditor } from "./block-editor";
 import { NotesStyles } from "./notes-styles";
@@ -36,8 +36,16 @@ const ICONS = ["📄","📓","🛕","🧱","✂️","🪨","💰","📦","🚚",
 
 type Status = "idle" | "dirty" | "saving" | "saved" | "error";
 
-export function NotesClient({ initialNotes }: { initialNotes: NoteRow[] }) {
+export function NotesClient({
+  initialNotes,
+  initialPrefs,
+}: {
+  initialNotes: NoteRow[];
+  initialPrefs: NotePrefs;
+}) {
   const [notes, setNotes] = useState<NoteRow[]>(initialNotes);
+  const [prefs, setPrefs] = useState<NotePrefs>(initialPrefs);
+  const [prefsOpen, setPrefsOpen] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
   /**
    * Narrow screens show ONE pane at a time.
@@ -63,8 +71,11 @@ export function NotesClient({ initialNotes }: { initialNotes: NoteRow[] }) {
   // Refs, not state: the debounce and the flush read these from inside
   // a timer, where a stale closure would save the previous page's text
   // into the current page's row.
-  const live = useRef({ openId: null as string | null, title: "", blocks: [] as Block[] });
-  live.current = { openId, title, blocks };
+  const live = useRef({
+    openId: null as string | null, title: "", blocks: [] as Block[],
+    prefs: initialPrefs,
+  });
+  live.current = { openId, title, blocks, prefs };
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saving = useRef<Promise<void> | null>(null);
 
@@ -213,8 +224,23 @@ export function NotesClient({ initialNotes }: { initialNotes: NoteRow[] }) {
     return keep;
   }, [q, notes]);
 
+  /**
+   * Change a display setting.
+   *
+   * The screen changes at once and the save goes out behind it. A
+   * font change that waits on a round trip feels broken, and the worst
+   * case if the write fails is that the setting is not there tomorrow
+   * — which is not worth making him wait for today. The error still
+   * surfaces, so a repeatedly failing save is not silent.
+   */
+  const setPref = useCallback(async (patch: Partial<NotePrefs>) => {
+    const next = { ...live.current.prefs, ...patch };
+    setPrefs(next);
+    const r = await saveNotePrefsAction(next);
+    if (!r.ok) setErr(r.error);
+  }, []);
+
   const trail = openId ? trailOf(notes, openId) : [];
-  const openRow = notes.find((n) => n.id === openId) ?? null;
 
   const renderTree = (parentId: string | null, depth: number): React.ReactNode =>
     childrenOf(notes, parentId)
@@ -257,8 +283,16 @@ export function NotesClient({ initialNotes }: { initialNotes: NoteRow[] }) {
   const top = childrenOf(notes, null);
 
   return (
-    <div className="nb" data-tree={treeOpen ? "open" : "shut"} data-page={openId ? "open" : "shut"}>
+    <div
+      className="nb"
+      data-tree={treeOpen ? "open" : "shut"}
+      data-page={openId ? "open" : "shut"}
+      data-font={prefs.font}
+      data-size={prefs.size}
+      data-wide={prefs.wide ? "yes" : "no"}
+    >
       <NotesStyles />
+      <QuietAppNav />
 
       <aside className="nb-side">
         <div className="nb-side-head">
@@ -272,9 +306,17 @@ export function NotesClient({ initialNotes }: { initialNotes: NoteRow[] }) {
           {q && <button type="button" onClick={() => setQ("")} aria-label="Clear search">×</button>}
         </div>
 
+        {/* Above the tree, not under it. At the bottom it sat below a
+            list that grows, so the longer the notebook got the further
+            away the way to start a NEW one was — and the only ＋ in
+            reach was the one that files a page inside something. */}
+        <button type="button" className="nb-new" onClick={() => void addPage(null)} disabled={busy}>
+          ＋ New notebook
+        </button>
+
         <div className="nb-tree">
           {top.length === 0 ? (
-            <p className="nb-empty-side">Nothing here yet.<br />Make your first notebook below.</p>
+            <p className="nb-empty-side">Nothing here yet.<br />Make your first notebook above.</p>
           ) : visible && visible.size === 0 ? (
             <p className="nb-empty-side">No page called that.</p>
           ) : (
@@ -282,9 +324,6 @@ export function NotesClient({ initialNotes }: { initialNotes: NoteRow[] }) {
           )}
         </div>
 
-        <button type="button" className="nb-new" onClick={() => void addPage(null)} disabled={busy}>
-          ＋ New notebook
-        </button>
       </aside>
 
       <main className="nb-main">
@@ -305,8 +344,8 @@ export function NotesClient({ initialNotes }: { initialNotes: NoteRow[] }) {
             </p>
             <p className="nb-welcome-how">
               Make a notebook like <strong>Ram Mandir</strong>, then put pages
-              inside it with the <strong>＋</strong> beside its name. Pages can
-              hold pages, as deep as you like.
+              inside it with the <strong>＋</strong> that appears beside its
+              name in the list. Pages can hold pages, as deep as you like.
             </p>
             <button type="button" className="nb-cta" onClick={() => void addPage(null)} disabled={busy}>
               Start a notebook
@@ -334,6 +373,20 @@ export function NotesClient({ initialNotes }: { initialNotes: NoteRow[] }) {
                 ))}
               </div>
               <SaveLight status={status} />
+              <div className="nb-menu-wrap">
+                <button
+                  type="button"
+                  className="nb-menu-btn"
+                  onClick={() => setPrefsOpen((v) => !v)}
+                  aria-label="Page settings"
+                  aria-expanded={prefsOpen}
+                >
+                  ⋯
+                </button>
+                {prefsOpen && (
+                  <PrefsMenu prefs={prefs} setPref={setPref} close={() => setPrefsOpen(false)} />
+                )}
+              </div>
             </div>
 
             <div className="nb-head">
@@ -364,26 +417,135 @@ export function NotesClient({ initialNotes }: { initialNotes: NoteRow[] }) {
               />
             </div>
 
+            {/* No footer under the writing. A page used to end with a
+                "add a page inside this one" button and a row of its
+                children, which made every page look like a folder and
+                put the ONLY visible way to add anything inside the
+                page you happened to be on. Pages are made in the tree,
+                where you can see where they are going. */}
             <BlockEditor blocks={blocks} setBlocks={setBlocks} onDirty={markDirty} />
-
-            <div className="nb-foot">
-              <button type="button" className="nb-sub" onClick={() => void addPage(openId)}>
-                ＋ Add a page inside {openRow?.title?.trim() || "this one"}
-              </button>
-              {childrenOf(notes, openId).length > 0 && (
-                <div className="nb-kids">
-                  {childrenOf(notes, openId).map((k) => (
-                    <button key={k.id} type="button" className="nb-kid" onClick={() => void open(k.id)}>
-                      <span aria-hidden>{k.icon ?? "📄"}</span>
-                      <span>{k.title?.trim() || UNTITLED}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
           </div>
         )}
       </main>
+    </div>
+  );
+}
+
+/**
+ * Fold the app's own menu away while he is writing.
+ *
+ * He writes on a laptop, where the dark department menu takes 240px
+ * of a 1280px screen for navigation he is not using — this is the one
+ * page in the app you sit still inside. So the notepad borrows the
+ * drawer the storekeeper roles already use: the menu folds to a thin
+ * rail down the left edge and an arrow brings it back, with every
+ * link still there.
+ *
+ * Done by adding a class to the shell rather than by a prop through
+ * the layout, because the layout is a server component and cannot see
+ * which route is open. The class is removed on the way out, including
+ * when React tears this down on a navigation, so no other page can
+ * ever inherit a folded menu.
+ */
+function QuietAppNav() {
+  useEffect(() => {
+    const shell = document.querySelector(".app-shell");
+    if (!shell) return;
+    shell.classList.add("notes-focus");
+    return () => shell.classList.remove("notes-focus");
+  }, []);
+  return null;
+}
+
+const FONT_LABELS: Record<NoteFont, { name: string; hint: string }> = {
+  sans:  { name: "Default", hint: "Aa" },
+  serif: { name: "Serif",   hint: "Aa" },
+  mono:  { name: "Mono",    hint: "Aa" },
+};
+
+const SIZE_LABELS: Record<NoteSize, string> = { s: "Small", m: "Normal", l: "Large" };
+
+/**
+ * The ⋯ menu — font, size, full width.
+ *
+ * Three knobs and no more. Every one of them is reading comfort, they
+ * are saved against the person and not the page, so setting the font
+ * once sets it for everything he owns.
+ */
+function PrefsMenu({
+  prefs, setPref, close,
+}: {
+  prefs: NotePrefs;
+  setPref: (p: Partial<NotePrefs>) => void | Promise<void>;
+  close: () => void;
+}) {
+  // Click anywhere else, or press Escape, and it goes away — a menu
+  // you can only shut by finding its own button again is a menu that
+  // sits over the words.
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const away = (e: MouseEvent) => {
+      if (box.current && !box.current.contains(e.target as Node)) close();
+    };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
+    // Defer: the click that OPENED the menu is still travelling.
+    const t = window.setTimeout(() => document.addEventListener("mousedown", away), 0);
+    document.addEventListener("keydown", esc);
+    return () => {
+      window.clearTimeout(t);
+      document.removeEventListener("mousedown", away);
+      document.removeEventListener("keydown", esc);
+    };
+  }, [close]);
+
+  return (
+    <div className="nb-menu" ref={box} role="menu">
+      <div className="nb-menu-label">Font</div>
+      <div className="nb-fonts">
+        {(Object.keys(FONT_LABELS) as NoteFont[]).map((f) => (
+          <button
+            key={f}
+            type="button"
+            className={`nb-font nb-font--${f}${prefs.font === f ? " nb-font--on" : ""}`}
+            onClick={() => void setPref({ font: f })}
+          >
+            <span className="nb-font-aa">{FONT_LABELS[f].hint}</span>
+            <span className="nb-font-name">{FONT_LABELS[f].name}</span>
+          </button>
+        ))}
+      </div>
+
+      <div className="nb-menu-label">Text size</div>
+      <div className="nb-sizes">
+        {(Object.keys(SIZE_LABELS) as NoteSize[]).map((z) => (
+          <button
+            key={z}
+            type="button"
+            className={`nb-size${prefs.size === z ? " nb-size--on" : ""}`}
+            onClick={() => void setPref({ size: z })}
+          >
+            {SIZE_LABELS[z]}
+          </button>
+        ))}
+      </div>
+
+      <div className="nb-menu-sep" />
+
+      <button
+        type="button"
+        className="nb-toggle"
+        onClick={() => void setPref({ wide: !prefs.wide })}
+        role="menuitemcheckbox"
+        aria-checked={prefs.wide}
+      >
+        <span>
+          Full width
+          <small>Let the writing run the whole way across</small>
+        </span>
+        <span className={`nb-switch${prefs.wide ? " nb-switch--on" : ""}`} aria-hidden>
+          <i />
+        </span>
+      </button>
     </div>
   );
 }

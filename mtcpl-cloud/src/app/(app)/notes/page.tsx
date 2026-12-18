@@ -14,7 +14,7 @@ import { redirect } from "next/navigation";
 import { requireAuth, getDefaultRouteForProfile } from "@/lib/auth";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { canUseNotes } from "@/lib/notes-access";
-import type { NoteRow } from "@/lib/notes";
+import { parsePrefs, type NoteRow } from "@/lib/notes";
 import { NotesClient } from "./notes-client";
 
 export const dynamic = "force-dynamic";
@@ -24,12 +24,23 @@ export default async function NotesPage() {
   if (!canUseNotes(profile)) redirect(getDefaultRouteForProfile(profile));
 
   const admin = createAdminSupabaseClient();
-  const { data } = await admin
-    .from("notes")
-    .select("id, parent_id, title, icon, position, updated_at")
-    .eq("owner_id", profile.id)
-    .order("position", { ascending: true })
-    .order("created_at", { ascending: true });
+  // Both at once: the tree and the person's display settings are
+  // independent, and waiting for one before asking for the other adds
+  // a round trip to every single load of the page.
+  const [treeRes, prefRes] = await Promise.all([
+    admin
+      .from("notes")
+      .select("id, parent_id, title, icon, position, updated_at")
+      .eq("owner_id", profile.id)
+      .order("position", { ascending: true })
+      .order("created_at", { ascending: true }),
+    admin.from("profiles").select("notes_prefs").eq("id", profile.id).maybeSingle(),
+  ]);
 
-  return <NotesClient initialNotes={(data ?? []) as NoteRow[]} />;
+  return (
+    <NotesClient
+      initialNotes={(treeRes.data ?? []) as NoteRow[]}
+      initialPrefs={parsePrefs(prefRes.data?.notes_prefs)}
+    />
+  );
 }

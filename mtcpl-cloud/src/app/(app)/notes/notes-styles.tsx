@@ -79,15 +79,26 @@ export function NotesStyles() {
 .nb-item-ico { flex: 0 0 auto; font-size: 13px; line-height: 1; }
 .nb-item-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* The row's own buttons stay hidden until the row is under the mouse:
-   a tree with two buttons on every line reads as a control panel. */
+/*
+ * The ＋ is always there, faintly; the × only on hover.
+ *
+ * They were both hover-only, which was tidy and wrong: the page used
+ * to carry its own "add a page inside this one" button, and when that
+ * went the tree became the ONLY way to make a page — a way you had to
+ * already know about to find. Adding is the everyday action, so it
+ * stays visible. Deleting is rare and cannot be undone, so it keeps
+ * hiding until the mouse is on the row that owns it.
+ */
 .nb-item-add, .nb-item-del {
   flex: 0 0 auto; width: 20px; height: 20px; border: none; background: none;
   border-radius: 5px; cursor: pointer; color: var(--muted);
-  font-size: 14px; line-height: 1; padding: 0; opacity: 0;
+  font-size: 14px; line-height: 1; padding: 0;
   transition: opacity .12s ease, background .12s ease, color .12s ease;
 }
-.nb-item:hover .nb-item-add, .nb-item:hover .nb-item-del,
+.nb-item-add { opacity: 0.4; }
+.nb-item-del { opacity: 0; }
+.nb-item:hover .nb-item-add, .nb-item--on .nb-item-add,
+.nb-item:hover .nb-item-del,
 .nb-item-add:focus-visible, .nb-item-del:focus-visible { opacity: 1; }
 .nb-item-add:hover { background: color-mix(in srgb, var(--gold) 28%, transparent); color: var(--text); }
 .nb-item-del:hover { background: rgba(220,38,38,0.16); color: #b91c1c; }
@@ -116,6 +127,8 @@ export function NotesStyles() {
 .nb-err button { border: none; background: none; cursor: pointer; color: inherit; font-size: 16px; }
 
 .nb-page { max-width: 760px; margin: 0 auto; padding: 18px 28px 44vh; }
+/* Full width: the column cap goes, the breathing room does not. */
+.nb[data-wide="yes"] .nb-page { max-width: none; padding-left: 52px; padding-right: 52px; }
 /* That deep bottom padding is on purpose: it lets the last line of a
    long page sit in the middle of the screen instead of on the very
    bottom edge, which is where writing actually happens. */
@@ -174,6 +187,20 @@ export function NotesStyles() {
 .nb-title::placeholder { color: color-mix(in srgb, var(--muted) 45%, transparent); }
 
 /* ── Blocks ────────────────────────────────────────────────────── */
+/*
+ * Font and size are set ONCE here and on the title, and everything
+ * inside inherits. Headings and list markers are sized in em so they
+ * stay in proportion at every size instead of needing a rule each.
+ */
+.nb[data-font="serif"] .nb-doc, .nb[data-font="serif"] .nb-title {
+  font-family: Georgia, "Times New Roman", "Noto Serif", serif;
+}
+.nb[data-font="mono"] .nb-doc, .nb[data-font="mono"] .nb-title {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.nb[data-size="s"] .nb-doc { font-size: 14.5px; }
+.nb[data-size="l"] .nb-doc { font-size: 18px; }
+
 .nb-doc { font-size: 16px; line-height: 1.68; color: var(--text); }
 .nb-row { position: relative; display: flex; align-items: flex-start; gap: 7px; }
 .nb-line {
@@ -190,9 +217,9 @@ export function NotesStyles() {
 .nb-line:empty:not(:focus)::before { opacity: 0; }
 .nb-row:first-child .nb-line:empty::before { opacity: 1; }
 
-.nb-line--h1 { font-size: 27px; font-weight: 800; letter-spacing: -0.5px; line-height: 1.3; margin-top: 18px; }
-.nb-line--h2 { font-size: 21px; font-weight: 800; letter-spacing: -0.3px; line-height: 1.35; margin-top: 14px; }
-.nb-line--h3 { font-size: 17px; font-weight: 800; line-height: 1.4; margin-top: 10px; }
+.nb-line--h1 { font-size: 1.69em; font-weight: 800; letter-spacing: -0.5px; line-height: 1.3; margin-top: 18px; }
+.nb-line--h2 { font-size: 1.31em; font-weight: 800; letter-spacing: -0.3px; line-height: 1.35; margin-top: 14px; }
+.nb-line--h3 { font-size: 1.06em; font-weight: 800; line-height: 1.4; margin-top: 10px; }
 .nb-row--quote { padding-left: 2px; }
 .nb-line--quote {
   border-left: 3px solid var(--gold); padding-left: 12px;
@@ -202,9 +229,9 @@ export function NotesStyles() {
 
 .nb-marker {
   flex: 0 0 auto; width: 18px; text-align: center; padding-top: 3px;
-  color: var(--muted); font-size: 15px; line-height: 1.68; user-select: none;
+  color: var(--muted); font-size: 0.94em; line-height: 1.68; user-select: none;
 }
-.nb-marker--num { font-size: 13.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.nb-marker--num { font-size: 0.84em; font-weight: 700; font-variant-numeric: tabular-nums; }
 
 .nb-check {
   flex: 0 0 auto; width: 17px; height: 17px; margin-top: 6px;
@@ -286,6 +313,138 @@ export function NotesStyles() {
 }
 .nb-cta:hover:not(:disabled) { background: var(--gold-dark); }
 .nb-cta:disabled { opacity: 0.55; cursor: default; }
+
+/* ── The ⋯ menu ────────────────────────────────────────────────── */
+.nb-menu-wrap { position: relative; flex: 0 0 auto; }
+.nb-menu-btn {
+  width: 26px; height: 26px; border: none; border-radius: 7px;
+  background: none; cursor: pointer; color: var(--muted);
+  font-size: 17px; line-height: 1; padding: 0;
+}
+.nb-menu-btn:hover { background: color-mix(in srgb, var(--gold) 16%, transparent); color: var(--text); }
+
+.nb-menu {
+  position: absolute; top: 32px; right: 0; z-index: 40; width: 268px;
+  padding: 10px; background: var(--surface);
+  border: 1px solid var(--border); border-radius: 12px;
+  box-shadow: 0 16px 44px rgba(15,23,42,0.18);
+  text-align: left;
+}
+.nb-menu-label {
+  font-size: 10px; font-weight: 800; letter-spacing: 0.09em;
+  text-transform: uppercase; color: var(--muted);
+  padding: 2px 2px 6px;
+}
+.nb-menu-sep { height: 1px; background: var(--border); margin: 10px 2px; }
+
+.nb-fonts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 12px; }
+.nb-font {
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  padding: 9px 4px; border: 1px solid var(--border); border-radius: 9px;
+  background: var(--bg); cursor: pointer; color: var(--text);
+}
+.nb-font:hover { border-color: var(--gold); }
+.nb-font--on {
+  border-color: var(--gold);
+  background: color-mix(in srgb, var(--gold) 15%, transparent);
+  box-shadow: inset 0 0 0 1px var(--gold);
+}
+/* Each button is set in the face it sells, so the choice is the
+   sample rather than the word next to it. */
+.nb-font-aa { font-size: 19px; line-height: 1.1; }
+.nb-font-name { font-size: 10.5px; font-weight: 700; color: var(--muted); font-family: var(--font-sans, inherit); }
+.nb-font--sans  .nb-font-aa { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+.nb-font--serif .nb-font-aa { font-family: Georgia, "Times New Roman", serif; }
+.nb-font--mono  .nb-font-aa { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+
+.nb-sizes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.nb-size {
+  padding: 7px 4px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--bg); cursor: pointer;
+  font: inherit; font-size: 11.5px; font-weight: 700; color: var(--text);
+}
+.nb-size:hover { border-color: var(--gold); }
+.nb-size--on {
+  border-color: var(--gold);
+  background: color-mix(in srgb, var(--gold) 15%, transparent);
+  box-shadow: inset 0 0 0 1px var(--gold);
+}
+
+.nb-toggle {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  width: 100%; padding: 7px 4px; border: none; border-radius: 8px;
+  background: none; cursor: pointer; text-align: left;
+  font: inherit; font-size: 12.5px; font-weight: 700; color: var(--text);
+}
+.nb-toggle:hover { background: color-mix(in srgb, var(--gold) 11%, transparent); }
+.nb-toggle small {
+  display: block; font-size: 10.5px; font-weight: 500; color: var(--muted);
+  margin-top: 2px; line-height: 1.4;
+}
+.nb-switch {
+  flex: 0 0 auto; width: 34px; height: 19px; border-radius: 999px;
+  background: color-mix(in srgb, var(--muted) 32%, transparent);
+  position: relative; transition: background .15s ease;
+}
+.nb-switch i {
+  position: absolute; top: 2px; left: 2px; width: 15px; height: 15px;
+  border-radius: 50%; background: #fff; transition: left .15s ease;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.25);
+}
+.nb-switch--on { background: var(--gold); }
+.nb-switch--on i { left: 17px; }
+
+/* ── The app's own menu, folded away ───────────────────────────── */
+/*
+ * Only while the notepad is open (the class is added on mount and
+ * removed on the way out). The department menu becomes a thin rail
+ * down the left edge with an arrow; pressing it opens the same
+ * slide-in drawer the storekeeper roles already use, so every link
+ * is still one press away and nothing had to be rebuilt.
+ */
+/*
+ * The notepad is the whole content area, not a document sitting in
+ * it: .page-content's 1720px cap and 24/28px padding would box a
+ * two-pane app inside a dead strip and leave the tree floating. Uses
+ * the same :has() opt-in the finance and dispatch pages use, so no
+ * body class has to be set and unset across navigations.
+ */
+.page-content:has(> .nb) { max-width: none; padding: 0; gap: 0; }
+
+.app-shell.notes-focus { grid-template-columns: 1fr; --content-left: 0px; }
+.app-shell.notes-focus .sidebar {
+  position: fixed; top: 0; bottom: 0; left: 0; z-index: 300;
+  width: var(--sidebar-width);
+  transform: translateX(-100%);
+  transition: transform .22s ease;
+}
+.app-shell.notes-focus .sidebar.sidebar-mobile-open { transform: translateX(0); }
+
+.app-shell.notes-focus .hamburger-btn {
+  display: flex; align-items: center; justify-content: center;
+  position: fixed; left: 0; top: 50%; transform: translateY(-50%);
+  z-index: 301;
+  /* The rail: a hairline you can still hit. */
+  width: 15px; height: 86px; padding: 0;
+  border: 1px solid var(--border); border-left: none;
+  border-radius: 0 7px 7px 0;
+  background: var(--sidebar-bg); color: var(--gold);
+  font-size: 9px; line-height: 1; cursor: pointer;
+  transition: width .15s ease, background .15s ease;
+}
+.app-shell.notes-focus .hamburger-btn:hover { width: 21px; }
+/* The ☰ / ✕ the button carries is the wrong sign for a rail that
+   slides a panel out, so the glyph is replaced rather than the
+   markup — the arrow turns round when the drawer is open. */
+.app-shell.notes-focus .hamburger-btn { font-size: 0; }
+.app-shell.notes-focus .hamburger-btn::after { content: "›"; font-size: 15px; font-weight: 700; }
+.app-shell.notes-focus .sidebar.sidebar-mobile-open ~ .hamburger-btn::after { content: "‹"; }
+.app-shell.notes-focus .hamburger-btn[aria-expanded="true"]::after { content: "‹"; }
+
+.app-shell.notes-focus .sidebar-backdrop {
+  display: block; position: fixed; inset: 0;
+  background: rgba(0,0,0,0.45); z-index: 290;
+}
 
 /* The ☰ that opens the tree. Narrow screens only. */
 .nb-pages {

@@ -16,7 +16,7 @@ import { revalidatePath } from "next/cache";
 import { requireAuth } from "@/lib/auth";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { canUseNotes } from "@/lib/notes-access";
-import { BLOCK_TYPES, UNTITLED, type Block, type BlockType } from "@/lib/notes";
+import { BLOCK_TYPES, UNTITLED, parsePrefs, type Block, type BlockType, type NotePrefs } from "@/lib/notes";
 
 type Ok<T> = { ok: true } & T;
 type Err = { ok: false; error: string };
@@ -246,4 +246,31 @@ export async function openNoteAction(
   if (error) return { ok: false, error: error.message };
   if (!data) return { ok: false, error: "That page is gone." };
   return { ok: true, title: data.title ?? UNTITLED, icon: data.icon ?? null, body: data.body };
+}
+
+
+/**
+ * Remember how this person likes the page to look (mig 243).
+ *
+ * Writes to the profile row, not to notes, because the preference is
+ * the person's and not any page's. parsePrefs runs on the way IN as
+ * well as on the way out: the column is free-form jsonb, and a value
+ * the CSS has no rule for would be a page somebody cannot read, so
+ * only the three known knobs with known values ever land in it.
+ */
+export async function saveNotePrefsAction(
+  prefs: NotePrefs,
+): Promise<Ok<{ prefs: NotePrefs }> | Err> {
+  const profile = await gate();
+  if (!profile) return { ok: false, error: "Not your notepad." };
+
+  const clean = parsePrefs(prefs);
+  const admin = createAdminSupabaseClient();
+  const { error } = await admin
+    .from("profiles")
+    .update({ notes_prefs: clean })
+    .eq("id", profile.id);
+
+  if (error) return { ok: false, error: error.message };
+  return { ok: true, prefs: clean };
 }

@@ -120,3 +120,41 @@ export function subtreeIds(notes: NoteRow[], rootId: string): Set<string> {
   }
   return out;
 }
+
+/* ── How the page looks ───────────────────────────────────────────
+ *
+ * Reading comfort, stored per person (profiles.notes_prefs, mig 243).
+ * Deliberately three knobs: Notion's own menu is this short, and a
+ * notepad nobody has to learn was the whole brief.
+ */
+
+export const NOTE_FONTS = ["sans", "serif", "mono"] as const;
+export const NOTE_SIZES = ["s", "m", "l"] as const;
+
+export type NoteFont = (typeof NOTE_FONTS)[number];
+export type NoteSize = (typeof NOTE_SIZES)[number];
+
+export type NotePrefs = {
+  font: NoteFont;
+  size: NoteSize;
+  /** Full width — let the writing run the whole way across. */
+  wide: boolean;
+};
+
+export const DEFAULT_PREFS: NotePrefs = { font: "sans", size: "m", wide: false };
+
+/**
+ * Read stored preferences, keeping only values we recognise.
+ *
+ * The column is free-form jsonb, so a bad key, an old key or a hand
+ * edit must not be able to put the page into a state the CSS has no
+ * rule for. Anything unrecognised silently falls back to the default
+ * rather than throwing: a stale preference should never be the reason
+ * somebody cannot reach what they wrote.
+ */
+export function parsePrefs(raw: unknown): NotePrefs {
+  const o = (raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
+  const font = NOTE_FONTS.includes(o.font as NoteFont) ? (o.font as NoteFont) : DEFAULT_PREFS.font;
+  const size = NOTE_SIZES.includes(o.size as NoteSize) ? (o.size as NoteSize) : DEFAULT_PREFS.size;
+  return { font, size, wide: o.wide === true };
+}
