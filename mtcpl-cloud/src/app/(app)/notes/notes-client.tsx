@@ -338,9 +338,15 @@ export function NotesClient({
           <div className="nb-welcome">
             <div className="nb-welcome-ico" aria-hidden>📓</div>
             <h1>Your notepad</h1>
+            {/* Said plainly, because the whole point of the thing is
+                that he can write without weighing who will read it.
+                It used to end "not the owner" — written while only a
+                developer could open this. The owners read it now, so
+                that line told the reader he was shut out of his own
+                notebook. */}
             <p>
-              Only you can see what is written here — not the office, not the
-              owner, nobody.
+              Only you can see what is written here — not the office, not
+              anyone else, nobody.
             </p>
             <p className="nb-welcome-how">
               Make a notebook like <strong>Ram Mandir</strong>, then put pages

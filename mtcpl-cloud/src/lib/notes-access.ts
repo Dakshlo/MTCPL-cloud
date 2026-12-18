@@ -1,21 +1,24 @@
 import type { Profile } from "@/lib/types";
 
 /**
- * Who can open the notebook (mig 242).
+ * Who can open the notebook (migs 242, 243).
  *
- * Daksh: "for now make for developer only". The notebook is being
- * tried on one person's own notes before his father is handed it, so
- * the gate starts as narrow as a gate gets.
+ * Owners and the developer. It was developer-only while it was being
+ * tried out; Dec 2026 it was handed to the owners — Naresh, Nikhil
+ * and Vinay — which is who it was asked for in the first place.
  *
- * This is ONE function on purpose. Letting Naresh in is adding
- * `|| p.role === "owner"` on the line below and nothing else: the page,
- * every server action and the Work Diary pill all ask this same
- * question, so none of them can be the one that was forgotten.
+ * This is ONE function on purpose. The page, every server action and
+ * the Work Diary pill all ask this same question, so widening it
+ * cannot leave one of them behind as the gate somebody forgot.
  *
- * Privacy does not come from this gate. Opening the notebook shows you
- * YOUR notes and nobody else's — every query filters on owner_id — so
- * widening the role never widens what anyone can read.
+ * Privacy does not come from this gate, and that is the point worth
+ * holding on to as it widens. Opening the notebook shows you YOUR
+ * notes and nobody else's — every query filters on owner_id, and the
+ * table has RLS on with no policies so nothing reaches it except
+ * through those queries. Three owners here means three separate
+ * notebooks, not one they share: Naresh cannot read Nikhil's, and
+ * adding a fourth role would not change that either.
  */
 export function canUseNotes(p: Pick<Profile, "role">): boolean {
-  return p.role === "developer";
+  return p.role === "developer" || p.role === "owner";
 }
