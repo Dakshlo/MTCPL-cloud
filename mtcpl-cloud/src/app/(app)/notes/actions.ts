@@ -97,6 +97,17 @@ export async function saveNoteAction(
       type,
       text: typeof b?.text === "string" ? b.text.slice(0, 20000) : "",
       ...(type === "todo" ? { checked: b?.checked === true } : {}),
+      ...(type === "remind"
+        ? {
+            // Must parse as a real instant, or the sweep would carry a
+            // row it can never compare against a clock.
+            remindAt:
+              typeof b?.remindAt === "string" && Number.isFinite(Date.parse(b.remindAt))
+                ? new Date(b.remindAt).toISOString()
+                : null,
+            hasTime: b?.hasTime === true,
+          }
+        : {}),
     };
   });
 
@@ -108,7 +119,78 @@ export async function saveNoteAction(
     .eq("owner_id", profile.id);
 
   if (error) return { ok: false, error: error.message };
+
+  // Keep note_reminders in step with the reminder lines in the body.
+  // Failures here are swallowed on purpose: the writing is saved, and
+  // losing a ping is a smaller harm than an autosave that reports an
+  // error every keystroke because one reminder row would not upsert.
+  try {
+    await syncReminderRows(admin, profile.id, id, clean as Block[]);
+  } catch {
+    /* the body is safe; the sweep will catch up on the next save */
+  }
+
   return { ok: true, savedAt };
+}
+
+/**
+ * Mirror the page's reminder lines into note_reminders.
+ *
+ * The block says WHAT and WHEN; the row says whether it has gone out.
+ * They have to be separate — the browser rewrites the whole body on
+ * every autosave and would wipe a sent-flag stored beside the text.
+ * See migration 244.
+ *
+ * `reminded_at` is deliberately NOT touched when a row already exists
+ * and its time is unchanged: re-stamping on every keystroke would send
+ * the same reminder again. It IS cleared when the time moves, because
+ * a date pushed to next week is a new promise.
+ */
+async function syncReminderRows(
+  admin: ReturnType<typeof createAdminSupabaseClient>,
+  ownerId: string,
+  noteId: string,
+  blocks: Block[],
+): Promise<void> {
+  const live = blocks.filter((b) => b.type === "remind" && b.remindAt);
+  const liveIds = live.map((b) => b.id);
+
+  // Lines that are gone, or that lost their date, take their row with
+  // them — a reminder you deleted must not arrive tomorrow morning.
+  const drop = admin.from("note_reminders").delete().eq("note_id", noteId);
+  await (liveIds.length
+    ? drop.not("block_id", "in", `(${liveIds.map((x) => `"${x}"`).join(",")})`)
+    : drop);
+
+  if (!live.length) return;
+
+  const { data: existing } = await admin
+    .from("note_reminders")
+    .select("block_id, remind_at, reminded_at")
+    .eq("note_id", noteId);
+
+  const was = new Map(
+    ((existing ?? []) as Array<{ block_id: string; remind_at: string; reminded_at: string | null }>)
+      .map((r) => [r.block_id, r]),
+  );
+
+  await admin.from("note_reminders").upsert(
+    live.map((b) => {
+      const prev = was.get(b.id);
+      const moved = !prev || Date.parse(prev.remind_at) !== Date.parse(b.remindAt!);
+      return {
+        owner_id: ownerId,
+        note_id: noteId,
+        block_id: b.id,
+        text: (b.text ?? "").slice(0, 500),
+        remind_at: b.remindAt!,
+        has_time: b.hasTime === true,
+        reminded_at: moved ? null : (prev?.reminded_at ?? null),
+        updated_at: new Date().toISOString(),
+      };
+    }),
+    { onConflict: "note_id,block_id" },
+  );
 }
 
 export async function renameNoteAction(id: string, title: string): Promise<Ok<object> | Err> {
@@ -238,15 +320,18 @@ export async function moveNoteAction(
  *  every note's body with the tree. */
 export async function openNoteAction(
   id: string,
-): Promise<Ok<{ title: string; icon: string | null; body: unknown; dueAt: string | null }> | Err> {
+): Promise<Ok<{
+  title: string; icon: string | null; body: unknown;
+  dueAt: string | null; dueHasTime: boolean;
+}> | Err> {
   const profile = await gate();
   if (!profile) return { ok: false, error: "Not allowed." };
   const admin = createAdminSupabaseClient();
   const { data, error } = await admin.from("notes")
-    .select("title, icon, body, due_at").eq("id", id).eq("owner_id", profile.id).maybeSingle();
+    .select("title, icon, body, due_at, due_has_time").eq("id", id).eq("owner_id", profile.id).maybeSingle();
   if (error) return { ok: false, error: error.message };
   if (!data) return { ok: false, error: "That page is gone." };
-  return { ok: true, title: data.title ?? UNTITLED, icon: data.icon ?? null, body: data.body, dueAt: data.due_at ?? null };
+  return { ok: true, title: data.title ?? UNTITLED, icon: data.icon ?? null, body: data.body, dueAt: data.due_at ?? null, dueHasTime: data.due_has_time === true };
 }
 
 
@@ -293,23 +378,25 @@ export async function saveNotePrefsAction(
 export async function setNoteDueAction(
   id: string,
   day: string | null,
-): Promise<Ok<{ dueAt: string | null }> | Err> {
+  time?: string | null,
+): Promise<Ok<{ dueAt: string | null; hasTime: boolean }> | Err> {
   const profile = await gate();
   if (!profile) return { ok: false, error: "Not allowed." };
 
   let dueAt: string | null = null;
+  const hasTime = !!(day && time);
   if (day) {
-    dueAt = dayToInstant(day);
+    dueAt = dayToInstant(day, time ?? null);
     if (!dueAt) return { ok: false, error: "That date did not make sense." };
   }
 
   const admin = createAdminSupabaseClient();
   const { error } = await admin
     .from("notes")
-    .update({ due_at: dueAt, remind_at: dueAt, reminded_at: null })
+    .update({ due_at: dueAt, remind_at: dueAt, due_has_time: hasTime, reminded_at: null })
     .eq("id", id)
     .eq("owner_id", profile.id);
 
   if (error) return { ok: false, error: error.message };
-  return { ok: true, dueAt };
+  return { ok: true, dueAt, hasTime };
 }

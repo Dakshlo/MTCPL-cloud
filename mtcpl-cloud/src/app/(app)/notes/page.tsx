@@ -30,7 +30,7 @@ export default async function NotesPage() {
   const [treeRes, prefRes] = await Promise.all([
     admin
       .from("notes")
-      .select("id, parent_id, title, icon, position, updated_at, due_at")
+      .select("id, parent_id, title, icon, position, updated_at, due_at, due_has_time")
       .eq("owner_id", profile.id)
       .order("position", { ascending: true })
       .order("created_at", { ascending: true }),

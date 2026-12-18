@@ -370,6 +370,43 @@ export function NotesStyles() {
 }
 .nb-due-dot--late { background: rgba(220,38,38,0.16); color: #b91c1c; }
 
+/* ── A reminder line inside a page ─────────────────────────────── */
+.nb-row--remind {
+  align-items: center;
+  gap: 8px;
+  padding: 5px 9px;
+  margin: 3px 0;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--gold) 9%, transparent);
+  border: 1px solid color-mix(in srgb, var(--gold) 28%, transparent);
+}
+.nb-marker--rem { font-size: 0.95em; opacity: 0.85; }
+.nb-line--remind { font-weight: 600; }
+
+.nb-rc { position: relative; flex: 0 0 auto; }
+.nb-rc-btn {
+  padding: 3px 8px; border: 1px dashed var(--border); border-radius: 999px;
+  background: var(--surface); cursor: pointer; white-space: nowrap;
+  font: inherit; font-size: 11px; font-weight: 700; color: var(--muted);
+}
+.nb-rc-btn:hover { border-color: var(--gold); color: var(--text); }
+.nb-rc-btn--set {
+  border-style: solid; border-color: var(--gold); color: var(--text);
+  background: color-mix(in srgb, var(--gold) 18%, transparent);
+}
+.nb-rc-btn--late {
+  border-color: rgba(185,28,28,0.5); color: #b91c1c;
+  background: rgba(220,38,38,0.1);
+}
+.nb-rc-box {
+  position: absolute; top: 26px; right: 0; z-index: 40; width: 218px;
+  padding: 10px; background: var(--surface);
+  border: 1px solid var(--border); border-radius: 12px;
+  box-shadow: 0 16px 44px rgba(15,23,42,0.18);
+  text-align: left;
+}
+.nb-rc-time, .nb-duetime { margin-top: 6px; }
+
 /* ── Undo / redo ───────────────────────────────────────────────── */
 .nb-undo { display: flex; gap: 1px; flex: 0 0 auto; }
 .nb-undo button {

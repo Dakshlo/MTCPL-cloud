@@ -32,7 +32,11 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { BLOCK_TYPES, newBlock, type Block, type BlockType } from "@/lib/notes";
+import {
+  BLOCK_TYPES, dayToInstant, instantToDay, instantToTime, isOverdue,
+  newBlock, todayInIndia, whenLabel,
+  type Block, type BlockType,
+} from "@/lib/notes";
 
 /** What a block looks like, and what typing turns into one. */
 const SPEC: Record<BlockType, { label: string; hint: string; md?: string[]; icon: string }> = {
@@ -45,6 +49,8 @@ const SPEC: Record<BlockType, { label: string; hint: string; md?: string[]; icon
   todo:    { label: "To-do",          hint: "To-do",        md: ["[]", "[ ]"],  icon: "☐" },
   quote:   { label: "Quote",          hint: "Quote",        md: [">"],          icon: "❝" },
   divider: { label: "Divider",        hint: "",             md: ["---", "***"], icon: "—" },
+  remind:  { label: "Reminder",       hint: "What should I remind you about?",
+                                                            md: ["!"],          icon: "⏰" },
 };
 
 /**
@@ -65,6 +71,96 @@ function mdTypeFor(text: string): { type: BlockType; rest: string } | null {
     if (SPEC[t].md?.includes(head)) return { type: t, rest: text.slice(sp + 1) };
   }
   return null;
+}
+
+/**
+ * The clock on a reminder line.
+ *
+ * Deliberately small: a line that says "call the supplier" with a date
+ * on the end. The page-level ⏰ in the bar is the same idea for the
+ * whole page; this is the same idea for one line of it.
+ */
+function RemindControl({
+  block, onSet,
+}: {
+  block: Block;
+  onSet: (remindAt: string | null, hasTime: boolean) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent) => {
+      if (box.current && !box.current.contains(e.target as Node)) setOpen(false);
+    };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    // Next tick, or the very click that opened this closes it again.
+    const t = window.setTimeout(() => document.addEventListener("mousedown", away), 0);
+    document.addEventListener("keydown", esc);
+    return () => {
+      window.clearTimeout(t);
+      document.removeEventListener("mousedown", away);
+      document.removeEventListener("keydown", esc);
+    };
+  }, [open]);
+
+  const day = instantToDay(block.remindAt) || todayInIndia();
+  const time = instantToTime(block.remindAt);
+
+  const set = (d: string, t: string | null) => {
+    const iso = dayToInstant(d, t);
+    if (iso) onSet(iso, !!t);
+  };
+
+  const late = isOverdue(block.remindAt);
+
+  return (
+    <div className="nb-rc" ref={box}>
+      <button
+        type="button"
+        className={`nb-rc-btn${block.remindAt ? " nb-rc-btn--set" : ""}${late ? " nb-rc-btn--late" : ""}`}
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+      >
+        {block.remindAt ? whenLabel(block.remindAt, block.hasTime) : "set a time"}
+      </button>
+
+      {open && (
+        <div className="nb-rc-box">
+          <div className="nb-menu-label">Remind me on</div>
+          <input
+            type="date"
+            className="nb-dueinput"
+            value={instantToDay(block.remindAt)}
+            onChange={(e) => { if (e.target.value) set(e.target.value, block.hasTime ? time : null); }}
+            aria-label="Date"
+          />
+          <input
+            type="time"
+            className="nb-dueinput nb-rc-time"
+            value={block.hasTime ? time : ""}
+            onChange={(e) => set(day, e.target.value || null)}
+            aria-label="Time, if you want one"
+          />
+          <p className="nb-duenote">
+            {block.hasTime
+              ? "At that time."
+              : "No time set — it goes out at 8 in the morning."}
+          </p>
+          {block.remindAt && (
+            <button
+              type="button"
+              className="nb-duegone"
+              onClick={() => { onSet(null, false); setOpen(false); }}
+            >
+              Remove the reminder
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function BlockEditor({
@@ -135,7 +231,11 @@ export function BlockEditor({
       if (md) {
         const { type: t, rest } = md;
         const next = blocks.slice();
-        next[i] = { ...b, type: t, text: t === "divider" ? "" : rest, ...(t === "todo" ? { checked: false } : {}) };
+        next[i] = {
+          ...b, type: t, text: t === "divider" ? "" : rest,
+          ...(t === "todo" ? { checked: false } : {}),
+          ...(t === "remind" ? {} : { remindAt: null, hasTime: false }),
+        };
         // A divider is not a place to stand: give it a line underneath.
         if (t === "divider" && !blocks[i + 1]) next.splice(i + 1, 0, newBlock());
         setBlocks(next);
@@ -157,7 +257,11 @@ export function BlockEditor({
 
   const applySlash = (i: number, type: BlockType) => {
     const next = blocks.slice();
-    next[i] = { ...next[i], type, text: "", ...(type === "todo" ? { checked: false } : {}) };
+    next[i] = {
+      ...next[i], type, text: "",
+      ...(type === "todo" ? { checked: false } : {}),
+      ...(type === "remind" ? {} : { remindAt: null, hasTime: false }),
+    };
     if (type === "divider" && !next[i + 1]) next.splice(i + 1, 0, newBlock());
     setSlash(null);
     setBlocks(next);
@@ -384,6 +488,7 @@ export function BlockEditor({
             {b.type === "number" && (
               <span className="nb-marker nb-marker--num" aria-hidden>{numberFor(i)}.</span>
             )}
+            {b.type === "remind" && <span className="nb-marker nb-marker--rem" aria-hidden>⏰</span>}
             {b.type === "todo" && (
               <button
                 type="button"
@@ -409,6 +514,13 @@ export function BlockEditor({
               onPaste={(e) => onPaste(e, i)}
               onBlur={() => { if (slash?.id === b.id) setSlash(null); }}
             />
+
+            {b.type === "remind" && (
+              <RemindControl
+                block={b}
+                onSet={(remindAt, hasTime) => patch(i, { remindAt, hasTime })}
+              />
+            )}
 
             {slash?.id === b.id && (
               <div className="nb-slash">

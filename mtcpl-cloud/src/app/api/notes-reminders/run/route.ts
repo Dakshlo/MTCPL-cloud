@@ -1,7 +1,9 @@
 // ──────────────────────────────────────────────────────────────────
 // /api/notes-reminders/run — the morning sweep for notepad reminders.
 //
-//   • GET  — Vercel Cron (vercel.json, 02:30 UTC = 08:00 IST).
+//   • GET  — Vercel Cron (vercel.json, every 15 minutes).
+//            Quarter-hourly because a reminder can now carry a clock
+//            time; a date with no time still lands at 08:00 IST.
 //            Verified with Authorization: Bearer ${CRON_SECRET}, the
 //            same scheme as the other crons here.
 //   • POST — owner/developer manual trigger, for testing the flow

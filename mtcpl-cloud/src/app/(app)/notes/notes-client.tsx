@@ -18,8 +18,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  UNTITLED, childrenOf, dueLabel, instantToDay, isOverdue, newBlock,
-  parseBlocks, todayInIndia, trailOf,
+  UNTITLED, childrenOf, dueLabel, instantToDay, instantToTime, isOverdue,
+  newBlock, parseBlocks, todayInIndia, trailOf, whenLabel,
   type Block, type NoteFont, type NotePrefs, type NoteRow, type NoteSize,
 } from "@/lib/notes";
 import {
@@ -76,6 +76,7 @@ export function NotesClient({
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [iconPickerFor, setIconPickerFor] = useState<string | null>(null);
   const [dueAt, setDueAt] = useState<string | null>(null);
+  const [dueHasTime, setDueHasTime] = useState(false);
   const [dueOpen, setDueOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   /** Only to re-render the arrows; the stack itself lives in a ref. */
@@ -238,6 +239,7 @@ export function NotesClient({
     setTitle(freshTitle);
     setIcon(r.icon);
     setDueAt(r.dueAt);
+    setDueHasTime(r.dueHasTime);
     setBlocks(freshBlocks);
     setStatus("idle");
     setErr(null);
@@ -252,7 +254,7 @@ export function NotesClient({
     const row: NoteRow = {
       id: r.id, parent_id: parentId, title: "", icon: null,
       position: Number.MAX_SAFE_INTEGER, updated_at: new Date().toISOString(),
-      due_at: null,
+      due_at: null, due_has_time: false,
     };
     setNotes((ns) => [...ns, row]);
     if (parentId) setCollapsed((c) => { const n = new Set(c); n.delete(parentId); return n; });
@@ -263,6 +265,7 @@ export function NotesClient({
     setTitle("");
     setIcon(null);
     setDueAt(null);
+    setDueHasTime(false);
     setBlocks(blank);
     setStatus("idle");
     // Straight into the title: a new page with the caret nowhere is a
@@ -349,14 +352,18 @@ export function NotesClient({
    * the same moment as the one in the bar — two places showing the
    * same fact must never disagree, least of all about a deadline.
    */
-  const chooseDue = useCallback(async (day: string | null) => {
+  const chooseDue = useCallback(async (day: string | null, time?: string | null) => {
     const id = live.current.openId;
     if (!id) return;
-    const r = await setNoteDueAction(id, day);
+    const r = await setNoteDueAction(id, day, time ?? null);
     if (!r.ok) { setErr(r.error); return; }
     setDueAt(r.dueAt);
-    setNotes((ns) => ns.map((x) => (x.id === id ? { ...x, due_at: r.dueAt } : x)));
-    setDueOpen(false);
+    setDueHasTime(r.hasTime);
+    setNotes((ns) => ns.map((x) =>
+      (x.id === id ? { ...x, due_at: r.dueAt, due_has_time: r.hasTime } : x)));
+    // Picking a time keeps the panel open: they often set the day and
+    // the hour in two taps, and shutting after the first costs a reopen.
+    if (!time) setDueOpen(false);
   }, []);
 
   const trail = openId ? trailOf(notes, openId) : [];
@@ -391,7 +398,7 @@ export function NotesClient({
                 {n.due_at && (
                   <span
                     className={`nb-due-dot${isOverdue(n.due_at) ? " nb-due-dot--late" : ""}`}
-                    title={`Due ${dueLabel(n.due_at)}`}
+                    title={`Due ${whenLabel(n.due_at, n.due_has_time)}`}
                   >
                     {dueLabel(n.due_at)}
                   </span>
@@ -512,12 +519,13 @@ export function NotesClient({
                   onClick={() => setDueOpen((v) => !v)}
                   aria-expanded={dueOpen}
                 >
-                  ⏰ {dueAt ? dueLabel(dueAt) : "Remind me"}
+                  ⏰ {dueAt ? whenLabel(dueAt, dueHasTime) : "Remind me"}
                 </button>
                 {dueOpen && (
                   <DuePicker
                     dueAt={dueAt}
-                    choose={(d) => void chooseDue(d)}
+                    hasTime={dueHasTime}
+                    choose={(d, t) => void chooseDue(d, t)}
                     close={() => setDueOpen(false)}
                   />
                 )}
@@ -706,16 +714,19 @@ function IconPicker({ choose, close }: { choose: (e: string | null) => void; clo
  * opens the picker he knows.
  */
 function DuePicker({
-  dueAt, choose, close,
+  dueAt, hasTime, choose, close,
 }: {
   dueAt: string | null;
-  choose: (day: string | null) => void;
+  hasTime: boolean;
+  choose: (day: string | null, time?: string | null) => void;
   close: () => void;
 }) {
   const box = useDismiss(close);
   const today = todayInIndia();
   const plus = (n: number) =>
     new Date(Date.parse(today) + n * 86_400_000).toISOString().slice(0, 10);
+  const day = instantToDay(dueAt) || today;
+  const time = instantToTime(dueAt);
 
   return (
     <div className="nb-duebox" ref={box}>
@@ -730,11 +741,22 @@ function DuePicker({
         className="nb-dueinput"
         value={instantToDay(dueAt)}
         min="2020-01-01"
-        onChange={(e) => { if (e.target.value) choose(e.target.value); }}
+        onChange={(e) => {
+          if (e.target.value) choose(e.target.value, hasTime ? time : null);
+        }}
         aria-label="Pick a date"
       />
+      <input
+        type="time"
+        className="nb-dueinput nb-duetime"
+        value={hasTime ? time : ""}
+        onChange={(e) => choose(day, e.target.value || null)}
+        aria-label="A time, if you want one"
+      />
       <p className="nb-duenote">
-        A WhatsApp that morning, to you only.
+        {hasTime
+          ? "A WhatsApp at that time, to you only."
+          : "No time set — it goes out at 8 in the morning. To you only."}
       </p>
       {dueAt && (
         <button type="button" className="nb-duegone" onClick={() => choose(null)}>

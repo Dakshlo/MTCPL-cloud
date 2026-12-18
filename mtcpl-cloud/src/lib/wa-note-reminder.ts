@@ -16,7 +16,7 @@
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { sendWhatsAppTemplate, normalizeIndianMobile } from "@/lib/wa-send";
 import { appBaseUrl } from "@/lib/wa-diary-mention";
-import { UNTITLED, dueLabel, firstLine, parseBlocks } from "@/lib/notes";
+import { UNTITLED, firstLine, parseBlocks, whenLabel } from "@/lib/notes";
 
 type Admin = ReturnType<typeof createAdminSupabaseClient>;
 
@@ -30,7 +30,7 @@ type Admin = ReturnType<typeof createAdminSupabaseClient>;
  * older than this is marked done quietly and shows as overdue in the
  * app instead, which is where an old date belongs.
  */
-const STALE_AFTER_DAYS = 3;
+const STALE_AFTER_DAYS = 2;
 
 export type ReminderRun = {
   due: number;
@@ -38,6 +38,22 @@ export type ReminderRun = {
   skippedNoPhone: number;
   skippedStale: number;
   dormant: boolean;
+  /** Split of `due`: whole pages vs reminder lines inside a page. */
+  pages: number;
+  lines: number;
+};
+
+/** One thing to ping about, whichever of the two shapes it came from. */
+type Pending = {
+  kind: "page" | "line";
+  /** notes.id for a page; note_reminders.id for a line. */
+  rowId: string;
+  ownerId: string;
+  title: string;
+  /** The sentence to send: a page's first line, or the line itself. */
+  body: string;
+  at: string | null;
+  hasTime: boolean;
 };
 
 export async function sweepNoteReminders(): Promise<ReminderRun> {
@@ -45,29 +61,68 @@ export async function sweepNoteReminders(): Promise<ReminderRun> {
   const admin: Admin = createAdminSupabaseClient();
 
   const now = new Date();
-  const { data: rows } = await admin
-    .from("notes")
-    .select("id, owner_id, title, body, due_at, remind_at")
-    .lte("remind_at", now.toISOString())
-    .is("reminded_at", null)
-    .not("remind_at", "is", null)
-    .limit(500);
+  const nowIso = now.toISOString();
 
-  const due = (rows ?? []) as Array<{
+  // Two shapes, one morning. A whole page that is due, and the single
+  // lines inside pages that are due — see migration 244 for why the
+  // second lives in its own table rather than in the page's body.
+  const [pageRes, lineRes] = await Promise.all([
+    admin.from("notes")
+      .select("id, owner_id, title, body, due_at, remind_at, due_has_time")
+      .lte("remind_at", nowIso)
+      .is("reminded_at", null)
+      .not("remind_at", "is", null)
+      .limit(500),
+    admin.from("note_reminders")
+      .select("id, owner_id, note_id, text, remind_at, has_time, notes(title)")
+      .lte("remind_at", nowIso)
+      .is("reminded_at", null)
+      .limit(500),
+  ]);
+
+  const pages = ((pageRes.data ?? []) as Array<{
     id: string; owner_id: string; title: string | null;
     body: unknown; due_at: string | null; remind_at: string | null;
-  }>;
+    due_has_time: boolean | null;
+  }>).map<Pending>((r) => ({
+    kind: "page",
+    rowId: r.id,
+    ownerId: r.owner_id,
+    title: r.title?.trim() || UNTITLED,
+    body: firstLine(parseBlocks(r.body)) || "(nothing written yet)",
+    at: r.due_at ?? r.remind_at,
+    hasTime: r.due_has_time === true,
+  }));
+
+  const lines = ((lineRes.data ?? []) as Array<{
+    id: string; owner_id: string; note_id: string; text: string | null;
+    remind_at: string; has_time: boolean | null;
+    notes: { title: string | null } | { title: string | null }[] | null;
+  }>).map<Pending>((r) => {
+    const parent = Array.isArray(r.notes) ? r.notes[0] : r.notes;
+    return {
+      kind: "line",
+      rowId: r.id,
+      ownerId: r.owner_id,
+      title: parent?.title?.trim() || UNTITLED,
+      body: r.text?.trim() || "(this reminder has no words on it)",
+      at: r.remind_at,
+      hasTime: r.has_time === true,
+    };
+  });
+
+  const due = [...pages, ...lines];
 
   const out: ReminderRun = {
     due: due.length, sent: 0, skippedNoPhone: 0, skippedStale: 0,
-    dormant: !template,
+    dormant: !template, pages: pages.length, lines: lines.length,
   };
   if (due.length === 0) return out;
 
   // Stamp first, send second — see the note on `markDone` below.
   const staleBefore = new Date(now.getTime() - STALE_AFTER_DAYS * 86_400_000);
 
-  const owners = [...new Set(due.map((r) => r.owner_id))];
+  const owners = [...new Set(due.map((r) => r.ownerId))];
   const { data: profRows } = await admin
     .from("profiles")
     .select("id, full_name, phone")
@@ -88,23 +143,25 @@ export async function sweepNoteReminders(): Promise<ReminderRun> {
      * to make somebody turn reminders off. Stamping first risks
      * losing a single ping, which the page itself still shows as due.
      */
-    await admin.from("notes").update({ reminded_at: now.toISOString() }).eq("id", r.id);
+    await admin
+      .from(r.kind === "page" ? "notes" : "note_reminders")
+      .update({ reminded_at: nowIso })
+      .eq("id", r.rowId);
 
     if (!template) continue;                       // dormant: stamped, not sent
-    if (r.remind_at && new Date(r.remind_at) < staleBefore) { out.skippedStale++; continue; }
+    if (r.at && new Date(r.at) < staleBefore) { out.skippedStale++; continue; }
 
-    const to = normalizeIndianMobile(phones.get(r.owner_id) ?? null);
+    const to = normalizeIndianMobile(phones.get(r.ownerId) ?? null);
     if (!to) { out.skippedNoPhone++; continue; }
 
-    const line = firstLine(parseBlocks(r.body)) || "(nothing written yet)";
     try {
       await sendWhatsAppTemplate({
         to: [to],
         templateName: template,
         components: {
-          body_1: { type: "text", value: (r.title?.trim() || UNTITLED).slice(0, 120) },
-          body_2: { type: "text", value: (dueLabel(r.due_at) || "today").toLowerCase() },
-          body_3: { type: "text", value: line.replace(/\s+/g, " ").slice(0, 300) },
+          body_1: { type: "text", value: r.title.slice(0, 120) },
+          body_2: { type: "text", value: (whenLabel(r.at, r.hasTime) || "today").toLowerCase() },
+          body_3: { type: "text", value: r.body.replace(/\s+/g, " ").slice(0, 300) },
           // Leading space so WhatsApp makes the URL tappable when the
           // approved template glues it to the preceding word.
           body_4: { type: "text", value: ` ${appBaseUrl()}/notes` },

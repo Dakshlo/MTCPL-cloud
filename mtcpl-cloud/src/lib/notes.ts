@@ -12,6 +12,7 @@
  *  a word processor, not in a notebook on a shop-floor dashboard. */
 export const BLOCK_TYPES = [
   "p", "h1", "h2", "h3", "bullet", "number", "todo", "quote", "divider",
+  "remind",
 ] as const;
 
 export type BlockType = (typeof BLOCK_TYPES)[number];
@@ -23,6 +24,17 @@ export type Block = {
   text: string;
   /** todo only. */
   checked?: boolean;
+  /**
+   * remind only — when this line should ping, as ISO UTC.
+   *
+   * What the person TYPED lives here. Whether it has been sent lives
+   * in note_reminders, because the browser rewrites this whole body on
+   * every autosave and would wipe a sent-flag kept beside it. See
+   * migration 244.
+   */
+  remindAt?: string | null;
+  /** remind only — did they pick a clock time, or only a day? */
+  hasTime?: boolean;
 };
 
 export type NoteRow = {
@@ -34,6 +46,8 @@ export type NoteRow = {
   updated_at: string;
   /** The day this page is for, if it has one. See "Reminders" below. */
   due_at: string | null;
+  /** Did they pick a clock time for it, or only a day? */
+  due_has_time: boolean;
 };
 
 /** A note with its body — only ever the one being edited. */
@@ -177,14 +191,56 @@ export function parsePrefs(raw: unknown): NotePrefs {
 /** Indian Standard Time, which has no daylight saving to chase. */
 const IST_OFFSET_MIN = 5 * 60 + 30;
 
-/** "2026-12-25" → the instant that day begins in India, as ISO UTC. */
-export function dayToInstant(ymd: string): string | null {
+/**
+ * The hour a day-only reminder goes out.
+ *
+ * Someone who writes a date and no time means "that day", and a thing
+ * you are told at midnight you are not told at all. Eight in the
+ * morning is when the yard starts.
+ */
+export const DEFAULT_REMIND_HOUR_IST = 8;
+
+/**
+ * "2026-12-25" plus an optional "15:30" → the instant in India, UTC.
+ *
+ * With no time it lands at eight that morning rather than midnight.
+ */
+export function dayToInstant(ymd: string, hhmm?: string | null): string | null {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd.trim());
   if (!m) return null;
   const [, y, mo, d] = m;
-  const utcMidnight = Date.UTC(Number(y), Number(mo) - 1, Number(d));
-  const t = utcMidnight - IST_OFFSET_MIN * 60_000;
+
+  let hh = DEFAULT_REMIND_HOUR_IST;
+  let mi = 0;
+  if (hhmm) {
+    const t = /^(\d{1,2}):(\d{2})$/.exec(hhmm.trim());
+    if (!t) return null;
+    hh = Number(t[1]);
+    mi = Number(t[2]);
+    if (hh > 23 || mi > 59) return null;
+  }
+
+  const utcWall = Date.UTC(Number(y), Number(mo) - 1, Number(d), hh, mi);
+  const t = utcWall - IST_OFFSET_MIN * 60_000;
   return Number.isFinite(t) ? new Date(t).toISOString() : null;
+}
+
+/** The reverse, for putting a stored instant back in a time field. */
+export function instantToTime(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return "";
+  return new Date(t + IST_OFFSET_MIN * 60_000).toISOString().slice(11, 16);
+}
+
+/** "15:30" → "3:30 pm", which is how people here read a clock. */
+export function clockLabel(hhmm: string): string {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(hhmm);
+  if (!m) return "";
+  const h = Number(m[1]);
+  const suffix = h < 12 ? "am" : "pm";
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12}:${m[2]} ${suffix}`;
 }
 
 /** The reverse, for putting the stored value back in a date field. */
@@ -199,6 +255,20 @@ export function instantToDay(iso: string | null | undefined): string {
 /** Today in India, as a date-field value. */
 export function todayInIndia(): string {
   return new Date(Date.now() + IST_OFFSET_MIN * 60_000).toISOString().slice(0, 10);
+}
+
+/**
+ * How a reminder reads on a chip: "Today", "Tomorrow 3:30 pm", "4 Jul".
+ *
+ * The time is only shown when one was actually chosen. Printing
+ * "8:00 am" on every date he set without a time would be the app
+ * telling him something he did not say.
+ */
+export function whenLabel(iso: string | null | undefined, hasTime?: boolean): string {
+  const day = dueLabel(iso);
+  if (!day || !hasTime) return day;
+  const t = clockLabel(instantToTime(iso));
+  return t ? `${day} ${t}` : day;
 }
 
 /** How a due date reads on a chip: "Today", "Tomorrow", "4 Jul". */
@@ -217,8 +287,19 @@ export function dueLabel(iso: string | null | undefined): string {
   return d.getUTCFullYear() === new Date().getUTCFullYear() ? base : `${base} ${d.getUTCFullYear()}`;
 }
 
-/** Past its day — the chip turns red and the wording changes. */
+/**
+ * Past its day — the chip turns red.
+ *
+ * Judged by the DAY, not the instant, even when a time was set: a
+ * three o'clock reminder is not "late" at half past three, it is
+ * something you were told about this morning. It turns red tomorrow.
+ */
 export function isOverdue(iso: string | null | undefined): boolean {
   const day = instantToDay(iso);
   return !!day && day < todayInIndia();
+}
+
+/** The reminder lines inside a page that are actually set. */
+export function reminderBlocks(blocks: Block[]): Block[] {
+  return blocks.filter((b) => b.type === "remind" && b.remindAt);
 }
