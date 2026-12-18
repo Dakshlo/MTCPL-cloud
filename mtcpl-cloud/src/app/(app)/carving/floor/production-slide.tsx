@@ -3,10 +3,12 @@
 /**
  * The number slide on the carving wall (Daksh, Sep 2026).
  *
- * This month's carved output climbing toward last month's finished
- * curve. Two lines on one chart, cumulative by day of month, so "ahead
- * or behind" is read off which line is higher at today's mark rather
- * than by comparing two months of different lengths.
+ * This month's carved output climbing toward the best month this floor
+ * has ever finished. Two lines on one chart, cumulative by day of
+ * month, so "ahead or behind" is read off which line is higher at
+ * today's mark rather than by comparing two months of different
+ * lengths. It chased last month until Dec 2026 — see the note in
+ * floor-production-data for why the record replaced it.
  *
  * A Vendor Scoreboard slide lived here too — per-vendor bars against
  * each vendor's own same-day figure last month. Daksh dropped it after
@@ -79,9 +81,13 @@ function linePath(pts: ProductionPoint[], xOf: (d: number) => number, yOf: (v: n
   return pts.map((p, i) => `${i === 0 ? "M" : "L"} ${xOf(p.day).toFixed(1)} ${yOf(p.cum).toFixed(1)}`).join(" ");
 }
 
-/** One month-vs-last-month chart. Carving and cutting both render
+/** One month-vs-the-record chart. Carving and cutting both render
  *  through this — Daksh asked for cutting as "the same graph thing", and
- *  two copies of a chart is two places for the comparison to drift. */
+ *  two copies of a chart is two places for the comparison to drift.
+ *
+ *  The dashed line is the best FINISHED month this floor has ever had,
+ *  not last month, and carving's record month is not usually cutting's
+ *  — so every label here comes off the series, never off `data`. */
 export function ProductionTvSlide({
   data, series, title, subtitle, dark,
 }: {
@@ -95,7 +101,12 @@ export function ProductionTvSlide({
 }) {
   const C = palette(dark);
   const t = series.totals;
-  const ahead = t.vsLastPct == null ? true : t.vsLastPct >= 0;
+  // No record yet (the floor's first month) reads as ahead: there is
+  // nothing to be behind, and the red ramp would be a lie.
+  const ahead = t.vsBestPct == null ? true : t.vsBestPct >= 0;
+  // "September 2026" → "September". The wall has the year in the
+  // subtitle and the tile has no room for it twice.
+  const bestShort = series.bestLabel ? series.bestLabel.split(" ")[0] : null;
   const ramp = ahead ? C.aheadRamp : C.behindRamp;
   const nowColor = ramp.mid;
 
@@ -111,24 +122,24 @@ export function ProductionTvSlide({
   const W = 1000, H = 395;
   /* padT carries the head figure, not just breathing room. The line is
      CUMULATIVE, so its last point is always its highest — and whenever this
-     month is ahead of last month (the good case, and the common one) that
+     month is ahead of the record (the case worth designing for) that
      point IS the peak, which lands exactly on the top gridline. The figure
      is drawn 20px above the head, so at padT = 26 it was being painted at
      y = 6 with a 21px face: most of the glyphs sat above the viewBox and the
      wall showed a number with its top sliced off. 54 leaves the whole figure
      inside the frame with room to spare. */
   const padL = 92, padR = 118, padT = 54, padB = 48;
-  const maxDay = Math.max(data.daysInMonth, data.daysInPrevMonth);
+  const maxDay = Math.max(data.daysInMonth, series.daysInBest);
   const peak = Math.max(
     1,
-    t.prevMonthFull,
+    t.bestFull,
     series.thisMonth.length ? series.thisMonth[series.thisMonth.length - 1].cum : 0,
   );
   const xOf = (d: number) => padL + ((d - 1) / Math.max(1, maxDay - 1)) * (W - padL - padR);
   const yOf = (v: number) => H - padB - (v / peak) * (H - padT - padB);
   const baseY = H - padB;
 
-  const prevPath = linePath(series.prevMonth, xOf, yOf);
+  const bestPath = linePath(series.best, xOf, yOf);
   const thisPath = linePath(series.thisMonth, xOf, yOf);
   // Same line closed down to the baseline — the soft wash under it is
   // what stops a bare stroke reading as a toy.
@@ -158,21 +169,21 @@ export function ProductionTvSlide({
       <div style={{ display: "flex", gap: 12, flex: "0 0 auto" }}>
         <NumTile label={`${data.monthLabel} so far`} value={fmt0(t.thisMonth)} unit="CFT" fg={nowColor} dark={dark} big />
         <NumTile
-          label={`${data.prevMonthLabel} by day ${data.today}`}
-          value={fmt0(t.prevMonthToDate)}
-          unit="CFT"
+          label={bestShort ? `Best ever · ${bestShort} by day ${data.today}` : "No finished month yet"}
+          value={bestShort ? fmt0(t.bestToDate) : "—"}
+          unit={bestShort ? "CFT" : ""}
           fg={C.prev}
           dark={dark}
         />
         <NumTile
-          label={ahead ? "Ahead of last month" : "Behind last month"}
-          value={t.vsLastPct == null ? "—" : `${t.vsLastPct >= 0 ? "+" : ""}${t.vsLastPct.toFixed(0)}%`}
+          label={ahead ? "Ahead of best month" : "Behind best month"}
+          value={t.vsBestPct == null ? "—" : `${t.vsBestPct >= 0 ? "+" : ""}${t.vsBestPct.toFixed(0)}%`}
           unit=""
           fg={nowColor}
           dark={dark}
         />
         <NumTile
-          label={`On pace for · ${data.prevMonthLabel.split(" ")[0]} finished ${fmt0(t.prevMonthFull)}`}
+          label={bestShort ? `On pace for · record is ${fmt0(t.bestFull)}` : "On pace for"}
           value={fmt0(t.projected)}
           unit="CFT"
           fg={C.ink}
@@ -327,17 +338,22 @@ export function ProductionTvSlide({
               not one of the two things being compared. */}
           <line x1={xOf(data.today)} y1={padT} x2={xOf(data.today)} y2={baseY} stroke={C.axis} strokeWidth={1} strokeDasharray="2 7" opacity={0.45} />
 
-          {/* Last month: thin, dashed, receding. */}
-          <path d={prevPath} fill="none" stroke={C.prev} strokeWidth={2.5} strokeDasharray="9 7" strokeLinecap="round" opacity={0.85} />
-          <text
-            x={W - padR + 12}
-            y={yOf(series.prevMonth.length ? series.prevMonth[series.prevMonth.length - 1].cum : 0) + 5}
-            fontSize={16}
-            fontWeight={600}
-            fill={C.prev}
-          >
-            {data.prevMonthLabel.split(" ")[0]}
-          </text>
+          {/* The record month: thin, dashed, receding. Absent on the
+              floor's first month, when there is no record to draw. */}
+          {bestShort && (
+            <>
+              <path d={bestPath} fill="none" stroke={C.prev} strokeWidth={2.5} strokeDasharray="9 7" strokeLinecap="round" opacity={0.85} />
+              <text
+                x={W - padR + 12}
+                y={yOf(series.best.length ? series.best[series.best.length - 1].cum : 0) + 5}
+                fontSize={16}
+                fontWeight={600}
+                fill={C.prev}
+              >
+                {bestShort}
+              </text>
+            </>
+          )}
 
           {/* This month: the wash, the ramped stroke, then the sweep
               riding on top — all three revealed by the same wipe. */}
@@ -389,7 +405,9 @@ export function ProductionTvSlide({
         </svg>
         <div style={{ display: "flex", gap: 24, justifyContent: "center", paddingBottom: 6, flex: "0 0 auto" }}>
           <Legend color={nowColor} label={`${data.monthLabel} (running)`} dark={dark} />
-          <Legend color={C.prev} label={`${data.prevMonthLabel} (finished)`} dashed dark={dark} />
+          {series.bestLabel && (
+            <Legend color={C.prev} label={`${series.bestLabel} (best month yet)`} dashed dark={dark} />
+          )}
         </div>
       </div>
     </div>

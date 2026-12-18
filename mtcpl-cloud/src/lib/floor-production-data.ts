@@ -28,10 +28,27 @@
  * separate, "purer" CFT here would put a number on the wall that
  * matches no other screen.
  *
- * CUMULATIVE, BY DAY OF MONTH. The chart draws last month as a finished
- * curve and this month climbing toward it, so "are we ahead or behind"
- * is answered by which line is higher on the same day-of-month — not by
- * two bars whose months are different lengths.
+ * CUMULATIVE, BY DAY OF MONTH. The chart draws the benchmark month as a
+ * finished curve and this month climbing toward it, so "are we ahead or
+ * behind" is answered by which line is higher on the same day-of-month —
+ * not by two bars whose months are different lengths.
+ *
+ * THE BENCHMARK IS THE BEST MONTH YET, not last month (Daksh, Dec 2026).
+ * Last month is an accident of the calendar: beating a quiet November
+ * says nothing, and the wall was cheerfully reporting +208% against one.
+ * The record is a target that only ever moves upward, so the line to
+ * chase is the best FINISHED month the floor has ever had. Finished is
+ * the point — the running month is excluded from its own benchmark, or
+ * on the 1st it would be compared against itself and read 0%.
+ *
+ * Carving and cutting each get their own record month. They are
+ * different work by different men and their good months are not the
+ * same months, so one shared label would be wrong on one of the two
+ * slides. Each series carries its own.
+ *
+ * This means reading ALL history rather than two months — about 3,700
+ * carving approvals and 1,100 cut blocks at the time of writing, which
+ * is one more page of each query, not a different order of cost.
  */
 
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
@@ -55,15 +72,25 @@ export type ProductionPoint = {
  *  through the same chart component. */
 export type MonthSeries = {
   thisMonth: ProductionPoint[];
-  prevMonth: ProductionPoint[];
+  /** The record month's finished curve. Empty when no month has
+   *  finished yet — the floor's first month has nothing to chase. */
+  best: ProductionPoint[];
+  /** "September 2026". null when no finished month exists yet. */
+  bestLabel: string | null;
+  /** Days in the record month, so a 30-day record and a 31-day running
+   *  month still share one x-axis. */
+  daysInBest: number;
   totals: {
     thisMonth: number;
-    prevMonthToDate: number;
-    prevMonthFull: number;
+    /** The record month by this same day-of-month. */
+    bestToDate: number;
+    /** What the record month finished on — the number to beat. */
+    bestFull: number;
     /** This month's run-rate carried to the end of the month. */
     projected: number;
-    /** Percent vs the same day last month. null when last month was 0. */
-    vsLastPct: number | null;
+    /** Percent vs the record month on the same day. null when there is
+     *  no record month yet, or it had done nothing by this day. */
+    vsBestPct: number | null;
   };
 };
 
@@ -95,11 +122,9 @@ export type FloorStock = {
 
 export type FloorProduction = {
   monthLabel: string;
-  prevMonthLabel: string;
   /** Day-of-month today, IST — where the current-month line stops. */
   today: number;
   daysInMonth: number;
-  daysInPrevMonth: number;
   /** Carved output, approved. */
   carving: MonthSeries;
   /** Blocks cut into slabs. */
@@ -129,6 +154,32 @@ const MONTHS = [
   "July", "August", "September", "October", "November", "December",
 ];
 
+/** Days in an IST calendar month. */
+function daysIn(y: number, m: number): number {
+  return new Date(Date.UTC(y, m, 0)).getUTCDate();
+}
+
+/** "2026-09" — sorts and compares as a string, which is all it is for. */
+function ymKey(y: number, m: number): string {
+  return `${y}-${String(m).padStart(2, "0")}`;
+}
+
+/** Every month the floor has worked → that month's output by day of
+ *  month. Index 0 is unused so a day number indexes itself; 31 slots
+ *  always, because a short month simply leaves its tail at zero. */
+type MonthBuckets = Map<string, number[]>;
+
+function addToMonth(buckets: MonthBuckets, p: { y: number; m: number; d: number }, units: number) {
+  if (p.d < 1 || p.d > 31) return;
+  const key = ymKey(p.y, p.m);
+  let daily = buckets.get(key);
+  if (!daily) {
+    daily = new Array<number>(32).fill(0);
+    buckets.set(key, daily);
+  }
+  daily[p.d] += units;
+}
+
 export async function buildFloorProductionData(): Promise<FloorProduction> {
   const admin = createAdminSupabaseClient();
 
@@ -137,14 +188,12 @@ export async function buildFloorProductionData(): Promise<FloorProduction> {
   const m = nowIst.getUTCMonth() + 1;
   const today = nowIst.getUTCDate();
 
-  const prevY = m === 1 ? y - 1 : y;
-  const prevM = m === 1 ? 12 : m - 1;
+  const daysInMonth = daysIn(y, m);
+  const thisKey = ymKey(y, m);
 
-  const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
-  const daysInPrevMonth = new Date(Date.UTC(prevY, prevM, 0)).getUTCDate();
-
-  const windowStart = istMidnightUTC(prevY, prevM, 1);
   // Exclusive end = 00:00 IST tomorrow, so everything approved today counts.
+  // There is no start: the record month could be any month the floor has
+  // ever worked, so every month has to be weighed.
   const windowEnd = istMidnightUTC(y, m, today + 1);
 
   // Stone name → category. Needed by cutting (marble is cut off-session)
@@ -172,7 +221,6 @@ export async function buildFloorProductionData(): Promise<FloorProduction> {
       .from("carving_items")
       .select("slab_requirement_id, review_approved_at, carving_sides")
       .not("review_approved_at", "is", null)
-      .gte("review_approved_at", windowStart)
       .lt("review_approved_at", windowEnd)
       .order("id", { ascending: true })
       .range(from, to),
@@ -210,23 +258,18 @@ export async function buildFloorProductionData(): Promise<FloorProduction> {
       : ((d.l * d.w * d.t) / 1728) * mult;
   };
 
-  const thisDaily = new Array<number>(daysInMonth + 1).fill(0);
-  const prevDaily = new Array<number>(daysInPrevMonth + 1).fill(0);
-
+  const carvingByMonth: MonthBuckets = new Map();
   for (const it of items) {
     const u = unitsFor(it.slab_requirement_id, it.carving_sides);
     if (u <= 0) continue;
-    const p = istParts(it.review_approved_at);
-    const isThis = p.y === y && p.m === m;
-    const isPrev = p.y === prevY && p.m === prevM;
-    if (isThis && p.d >= 1 && p.d <= daysInMonth) thisDaily[p.d] += u;
-    else if (isPrev && p.d >= 1 && p.d <= daysInPrevMonth) prevDaily[p.d] += u;
+    addToMonth(carvingByMonth, istParts(it.review_approved_at), u);
   }
 
-  /** Daily buckets → cumulative points, and the four headline numbers
-   *  that go above the chart. Shared by carving and cutting so the two
-   *  slides can never drift in how they compute "ahead or behind". */
-  const seriesFrom = (thisDaily: number[], prevDaily: number[]): MonthSeries => {
+  /** Monthly buckets → the running curve, the record month's curve, and
+   *  the four headline numbers above the chart. Shared by carving and
+   *  cutting so the two slides can never drift in how they compute
+   *  "ahead or behind". */
+  const seriesFrom = (buckets: MonthBuckets): MonthSeries => {
     const toPoints = (daily: number[], upto: number): ProductionPoint[] => {
       const out: ProductionPoint[] = [];
       let cum = 0;
@@ -236,30 +279,73 @@ export async function buildFloorProductionData(): Promise<FloorProduction> {
       }
       return out;
     };
-    const thisMonth = toPoints(thisDaily, today);
-    const prevMonth = toPoints(prevDaily, daysInPrevMonth);
+
+    const thisMonth = toPoints(buckets.get(thisKey) ?? [], today);
     const thisTotal = thisMonth.length ? thisMonth[thisMonth.length - 1].cum : 0;
-    const prevFull = prevMonth.length ? prevMonth[prevMonth.length - 1].cum : 0;
+
+    // The record: the biggest FINISHED month. The running month is
+    // skipped — on the 1st it would otherwise be its own benchmark and
+    // the wall would read a flat 0%, and a month still being worked is
+    // not a record until it is over. Ties keep the earlier month, so a
+    // repeat of the record does not quietly move the goalposts.
+    let bestKey: string | null = null;
+    let bestTotal = 0;
+    for (const [key, daily] of buckets) {
+      if (key === thisKey) continue;
+      let total = 0;
+      for (let d = 1; d <= 31; d++) total += daily[d] ?? 0;
+      if (total > bestTotal) {
+        bestTotal = total;
+        bestKey = key;
+      }
+    }
+
+    // No finished month yet — the floor's very first month. The slide
+    // draws the running line alone and the comparison tiles read "—"
+    // rather than inventing a benchmark of zero to beat.
+    if (!bestKey) {
+      return {
+        thisMonth,
+        best: [],
+        bestLabel: null,
+        daysInBest: 0,
+        totals: {
+          thisMonth: thisTotal,
+          bestToDate: 0,
+          bestFull: 0,
+          projected: today > 0 ? (thisTotal / today) * daysInMonth : 0,
+          vsBestPct: null,
+        },
+      };
+    }
+
+    const [bestY, bestM] = bestKey.split("-").map(Number);
+    const daysInBest = daysIn(bestY, bestM);
+    const best = toPoints(buckets.get(bestKey) ?? [], daysInBest);
+    const bestFull = best.length ? best[best.length - 1].cum : 0;
     // Same day-of-month cut, so a short month is never unfairly beaten
     // by a long one.
-    const prevToDate = prevMonth.find((p) => p.day === Math.min(today, daysInPrevMonth))?.cum ?? 0;
+    const bestToDate = best.find((p) => p.day === Math.min(today, daysInBest))?.cum ?? 0;
+
     return {
       thisMonth,
-      prevMonth,
+      best,
+      bestLabel: `${MONTHS[bestM - 1]} ${bestY}`,
+      daysInBest,
       totals: {
         thisMonth: thisTotal,
-        prevMonthToDate: prevToDate,
-        prevMonthFull: prevFull,
+        bestToDate,
+        bestFull,
         // Straight run-rate: today's pace held to month end. Deliberately
         // naive — it is a wall display, not a forecast, and anything
         // cleverer would need explaining to the floor.
         projected: today > 0 ? (thisTotal / today) * daysInMonth : 0,
-        vsLastPct: prevToDate > 0 ? ((thisTotal - prevToDate) / prevToDate) * 100 : null,
+        vsBestPct: bestToDate > 0 ? ((thisTotal - bestToDate) / bestToDate) * 100 : null,
       },
     };
   };
 
-  const carving = seriesFrom(thisDaily, prevDaily);
+  const carving = seriesFrom(carvingByMonth);
 
   // ── CUTTING: blocks that became slabs, by the day they were cut ──
   //
@@ -278,7 +364,6 @@ export async function buildFloorProductionData(): Promise<FloorProduction> {
         .from("cut_session_blocks")
         .select("block_id, status, updated_at")
         .eq("status", "done")
-        .gte("updated_at", windowStart)
         .lt("updated_at", windowEnd)
         .order("id", { ascending: true })
         .range(from, to),
@@ -293,7 +378,6 @@ export async function buildFloorProductionData(): Promise<FloorProduction> {
           .select("id, stone, status, updated_at")
           .eq("status", "consumed")
           .in("stone", marbleNames)
-          .gte("updated_at", windowStart)
           .lt("updated_at", windowEnd)
           .order("id", { ascending: true })
           .range(from, to),
@@ -303,8 +387,7 @@ export async function buildFloorProductionData(): Promise<FloorProduction> {
     }
   }
 
-  const cutThisDaily = new Array<number>(daysInMonth + 1).fill(0);
-  const cutPrevDaily = new Array<number>(daysInPrevMonth + 1).fill(0);
+  const cuttingByMonth: MonthBuckets = new Map();
   {
     const blockIds = [...cutDateByBlock.keys()];
     for (const chunk of chunkIds(blockIds, 200)) {
@@ -328,14 +411,12 @@ export async function buildFloorProductionData(): Promise<FloorProduction> {
         const c =
           ((Number(sl.length_ft) || 0) * (Number(sl.width_ft) || 0) * (Number(sl.thickness_ft) || 0)) / 1728;
         if (c <= 0) continue;
-        const p = istParts(when);
-        if (p.y === y && p.m === m && p.d >= 1 && p.d <= daysInMonth) cutThisDaily[p.d] += c;
-        else if (p.y === prevY && p.m === prevM && p.d >= 1 && p.d <= daysInPrevMonth) cutPrevDaily[p.d] += c;
+        addToMonth(cuttingByMonth, istParts(when), c);
       }
     }
   }
 
-  const cutting = seriesFrom(cutThisDaily, cutPrevDaily);
+  const cutting = seriesFrom(cuttingByMonth);
 
   // ── STOCK: usable raw blocks, split by stone ────────────────────
   //
@@ -430,10 +511,8 @@ export async function buildFloorProductionData(): Promise<FloorProduction> {
 
   return {
     monthLabel: `${MONTHS[m - 1]} ${y}`,
-    prevMonthLabel: `${MONTHS[prevM - 1]} ${prevY}`,
     today,
     daysInMonth,
-    daysInPrevMonth,
     carving,
     cutting,
     stock,
