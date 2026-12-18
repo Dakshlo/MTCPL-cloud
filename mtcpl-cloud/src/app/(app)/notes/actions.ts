@@ -1,0 +1,249 @@
+"use server";
+
+/**
+ * The notebook's writes (mig 242).
+ *
+ * EVERY query here carries .eq("owner_id", profile.id), including the
+ * ones that look like they do not need it — an update by primary key
+ * still filters on owner, so a guessed id writes nothing instead of
+ * writing into somebody else's notebook. The table has RLS on with no
+ * policies, so these actions hold the whole boundary themselves and
+ * there is no second line behind them. A missing filter here is the
+ * bug, not a degraded one.
+ */
+
+import { revalidatePath } from "next/cache";
+import { requireAuth } from "@/lib/auth";
+import { createAdminSupabaseClient } from "@/lib/supabase/admin";
+import { canUseNotes } from "@/lib/notes-access";
+import { BLOCK_TYPES, UNTITLED, type Block, type BlockType } from "@/lib/notes";
+
+type Ok<T> = { ok: true } & T;
+type Err = { ok: false; error: string };
+
+/** The gate, once, for every action below. */
+async function gate() {
+  const { profile } = await requireAuth();
+  if (!canUseNotes(profile)) return null;
+  return profile;
+}
+
+/** Siblings are spaced 10 apart so one can be dropped between two
+ *  without renumbering the level. New notes land at the end. */
+async function nextPosition(
+  admin: ReturnType<typeof createAdminSupabaseClient>,
+  ownerId: string,
+  parentId: string | null,
+): Promise<number> {
+  let q = admin.from("notes").select("position").eq("owner_id", ownerId)
+    .order("position", { ascending: false }).limit(1);
+  q = parentId ? q.eq("parent_id", parentId) : q.is("parent_id", null);
+  const { data } = await q;
+  const top = data?.[0]?.position;
+  return (typeof top === "number" ? top : 0) + 10;
+}
+
+export async function createNoteAction(
+  parentId: string | null,
+  title?: string,
+): Promise<Ok<{ id: string }> | Err> {
+  const profile = await gate();
+  if (!profile) return { ok: false, error: "Not allowed." };
+  const admin = createAdminSupabaseClient();
+
+  // A child of somebody else's note is not a child of anything: check
+  // the parent is this person's before hanging a note off it.
+  if (parentId) {
+    const { data: parent } = await admin.from("notes")
+      .select("id").eq("id", parentId).eq("owner_id", profile.id).maybeSingle();
+    if (!parent) return { ok: false, error: "That page is gone." };
+  }
+
+  const { data, error } = await admin.from("notes").insert({
+    owner_id: profile.id,
+    parent_id: parentId,
+    title: (title ?? "").trim(),
+    body: [],
+    position: await nextPosition(admin, profile.id, parentId),
+  }).select("id").single();
+
+  if (error || !data) return { ok: false, error: error?.message ?? "Could not create the page." };
+  revalidatePath("/notes");
+  return { ok: true, id: data.id };
+}
+
+/** Title and body together: the editor autosaves the page it is on,
+ *  and sending them apart would mean two round trips per keystroke
+ *  burst and a window where one had landed and the other had not. */
+export async function saveNoteAction(
+  id: string,
+  title: string,
+  blocks: Block[],
+): Promise<Ok<{ savedAt: string }> | Err> {
+  const profile = await gate();
+  if (!profile) return { ok: false, error: "Not allowed." };
+
+  // Re-shape rather than trust: this arrives from the browser, and the
+  // column only promises to be an array.
+  const clean = (Array.isArray(blocks) ? blocks : []).slice(0, 5000).map((b) => {
+    const type: BlockType = BLOCK_TYPES.includes(b?.type) ? b.type : "p";
+    return {
+      id: typeof b?.id === "string" && b.id ? b.id.slice(0, 40) : Math.random().toString(36).slice(2, 10),
+      type,
+      text: typeof b?.text === "string" ? b.text.slice(0, 20000) : "",
+      ...(type === "todo" ? { checked: b?.checked === true } : {}),
+    };
+  });
+
+  const savedAt = new Date().toISOString();
+  const admin = createAdminSupabaseClient();
+  const { error } = await admin.from("notes")
+    .update({ title: (title ?? "").slice(0, 300), body: clean, updated_at: savedAt })
+    .eq("id", id)
+    .eq("owner_id", profile.id);
+
+  if (error) return { ok: false, error: error.message };
+  return { ok: true, savedAt };
+}
+
+export async function renameNoteAction(id: string, title: string): Promise<Ok<object> | Err> {
+  const profile = await gate();
+  if (!profile) return { ok: false, error: "Not allowed." };
+  const admin = createAdminSupabaseClient();
+  const { error } = await admin.from("notes")
+    .update({ title: (title ?? "").slice(0, 300), updated_at: new Date().toISOString() })
+    .eq("id", id).eq("owner_id", profile.id);
+  if (error) return { ok: false, error: error.message };
+  revalidatePath("/notes");
+  return { ok: true };
+}
+
+export async function setNoteIconAction(id: string, icon: string | null): Promise<Ok<object> | Err> {
+  const profile = await gate();
+  if (!profile) return { ok: false, error: "Not allowed." };
+  const admin = createAdminSupabaseClient();
+  const { error } = await admin.from("notes")
+    .update({ icon: icon ? icon.slice(0, 8) : null, updated_at: new Date().toISOString() })
+    .eq("id", id).eq("owner_id", profile.id);
+  if (error) return { ok: false, error: error.message };
+  revalidatePath("/notes");
+  return { ok: true };
+}
+
+/**
+ * Delete a page and everything inside it.
+ *
+ * The cascade is the database's (mig 242), which is the honest
+ * meaning of deleting a notebook. The count is read FIRST so the
+ * confirmation can say how many pages are about to go — "delete Ram
+ * Mandir" and "delete Ram Mandir and the nine pages in it" are
+ * different decisions and the person should be told which one they
+ * are making.
+ */
+export async function deleteNoteAction(id: string): Promise<Ok<{ removed: number }> | Err> {
+  const profile = await gate();
+  if (!profile) return { ok: false, error: "Not allowed." };
+  const admin = createAdminSupabaseClient();
+
+  const { data: all } = await admin.from("notes")
+    .select("id, parent_id").eq("owner_id", profile.id);
+  const rows = all ?? [];
+  const doomed = new Set<string>([id]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const r of rows) {
+      if (r.parent_id && doomed.has(r.parent_id) && !doomed.has(r.id)) {
+        doomed.add(r.id);
+        grew = true;
+      }
+    }
+  }
+
+  const { error } = await admin.from("notes").delete().eq("id", id).eq("owner_id", profile.id);
+  if (error) return { ok: false, error: error.message };
+  revalidatePath("/notes");
+  return { ok: true, removed: doomed.size };
+}
+
+/**
+ * Move a note to a new parent and/or a new slot among its siblings.
+ *
+ * Refuses to drop a note inside its own descendant. The database only
+ * stops the one-row case (a note parented to itself); a note moved
+ * under its own grandchild is a ring that no single constraint sees,
+ * and the whole branch would vanish from the tree — still in the
+ * table, unreachable from the top, which is worse than losing it.
+ */
+export async function moveNoteAction(
+  id: string,
+  newParentId: string | null,
+  beforeId: string | null,
+): Promise<Ok<object> | Err> {
+  const profile = await gate();
+  if (!profile) return { ok: false, error: "Not allowed." };
+  if (id === newParentId) return { ok: false, error: "A page cannot hold itself." };
+  const admin = createAdminSupabaseClient();
+
+  const { data: all } = await admin.from("notes")
+    .select("id, parent_id, position").eq("owner_id", profile.id);
+  const rows = all ?? [];
+  if (!rows.some((r) => r.id === id)) return { ok: false, error: "That page is gone." };
+  if (newParentId && !rows.some((r) => r.id === newParentId)) {
+    return { ok: false, error: "That page is gone." };
+  }
+
+  // Walk UP from the intended parent: if we meet the note being moved,
+  // the move would close a ring.
+  if (newParentId) {
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    let cur = byId.get(newParentId);
+    const seen = new Set<string>();
+    while (cur && !seen.has(cur.id)) {
+      if (cur.id === id) return { ok: false, error: "A page cannot go inside itself." };
+      seen.add(cur.id);
+      cur = cur.parent_id ? byId.get(cur.parent_id) : undefined;
+    }
+  }
+
+  // Renumber the destination level in one pass. Sparse positions are
+  // nice until a level is reshuffled enough times to run out of gaps,
+  // and rewriting one level is a handful of rows.
+  const siblings = rows
+    .filter((r) => r.parent_id === newParentId && r.id !== id)
+    .sort((a, b) => a.position - b.position);
+  const at = beforeId ? siblings.findIndex((s) => s.id === beforeId) : siblings.length;
+  const ordered = [...siblings];
+  ordered.splice(at < 0 ? siblings.length : at, 0, { id, parent_id: newParentId, position: 0 });
+
+  const stamp = new Date().toISOString();
+  for (let i = 0; i < ordered.length; i++) {
+    const r = ordered[i];
+    const patch: Record<string, unknown> = { position: (i + 1) * 10 };
+    if (r.id === id) {
+      patch.parent_id = newParentId;
+      patch.updated_at = stamp;
+    }
+    const { error } = await admin.from("notes").update(patch)
+      .eq("id", r.id).eq("owner_id", profile.id);
+    if (error) return { ok: false, error: error.message };
+  }
+
+  revalidatePath("/notes");
+  return { ok: true };
+}
+
+/** Open a page: its blocks, fetched on demand rather than shipping
+ *  every note's body with the tree. */
+export async function openNoteAction(
+  id: string,
+): Promise<Ok<{ title: string; icon: string | null; body: unknown }> | Err> {
+  const profile = await gate();
+  if (!profile) return { ok: false, error: "Not allowed." };
+  const admin = createAdminSupabaseClient();
+  const { data, error } = await admin.from("notes")
+    .select("title, icon, body").eq("id", id).eq("owner_id", profile.id).maybeSingle();
+  if (error) return { ok: false, error: error.message };
+  if (!data) return { ok: false, error: "That page is gone." };
+  return { ok: true, title: data.title ?? UNTITLED, icon: data.icon ?? null, body: data.body };
+}

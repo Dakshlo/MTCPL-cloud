@@ -1,0 +1,460 @@
+"use client";
+
+/**
+ * The writing surface.
+ *
+ * ── Why contentEditable and not <textarea> ────────────────────────
+ *
+ * A textarea cannot show a heading as a heading or a tick box as a
+ * tick box, and the whole point of this was that it should feel like
+ * Notion rather than like a form. So each block is its own
+ * contentEditable line, holding PLAIN TEXT only.
+ *
+ * ── The caret rule ────────────────────────────────────────────────
+ *
+ * A contentEditable whose text React owns puts the caret back at the
+ * start on every keystroke. The fix, and the only subtle thing in this
+ * file: typing pushes text OUT of the DOM into state, and state is
+ * pushed back into the DOM only when the two disagree. While somebody
+ * types they already agree, so React never touches the node they are
+ * standing in. Changing a block's type, loading a page or deleting a
+ * line are the cases where they disagree, and those are exactly the
+ * cases where the caret is meant to move.
+ *
+ * ── No inline bold ────────────────────────────────────────────────
+ *
+ * Deliberate, and the one real gap in v1. Bold inside a line means
+ * either storing HTML — a sanitiser between a person and their own
+ * words, forever — or storing offset marks and mapping the browser's
+ * selection onto them, which is a week of edge cases. Headings, lists
+ * and tick boxes carry nearly all of what a notebook needs. If he
+ * misses it, marks are the next thing to build, not HTML.
+ */
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { BLOCK_TYPES, newBlock, type Block, type BlockType } from "@/lib/notes";
+
+/** What a block looks like, and what typing turns into one. */
+const SPEC: Record<BlockType, { label: string; hint: string; md?: string[]; icon: string }> = {
+  p:       { label: "Text",           hint: "Write something, or press / for blocks", icon: "¶" },
+  h1:      { label: "Heading",        hint: "Heading",      md: ["#"],          icon: "H₁" },
+  h2:      { label: "Sub-heading",    hint: "Sub-heading",  md: ["##"],         icon: "H₂" },
+  h3:      { label: "Small heading",  hint: "Small heading", md: ["###"],       icon: "H₃" },
+  bullet:  { label: "Bulleted list",  hint: "List",         md: ["-", "*", "•"], icon: "•" },
+  number:  { label: "Numbered list",  hint: "List",         md: ["1.", "1)"],   icon: "1." },
+  todo:    { label: "To-do",          hint: "To-do",        md: ["[]", "[ ]"],  icon: "☐" },
+  quote:   { label: "Quote",          hint: "Quote",        md: [">"],          icon: "❝" },
+  divider: { label: "Divider",        hint: "",             md: ["---", "***"], icon: "—" },
+};
+
+/**
+ * "## something" at the head of a line → h2, and the text that follows.
+ *
+ * Matches the PREFIX rather than waiting for a trailing space. Waiting
+ * for the space assumes one input event per keystroke, which is true
+ * of a desk keyboard and not of a phone's — Android's keyboard sends
+ * whole words, and a one-line paste sends the lot — so on a phone the
+ * shortcut silently did nothing. Matching the prefix fires on whatever
+ * event the marker and its space happen to arrive in.
+ */
+function mdTypeFor(text: string): { type: BlockType; rest: string } | null {
+  const sp = text.indexOf(" ");
+  if (sp <= 0) return null;
+  const head = text.slice(0, sp);
+  for (const t of BLOCK_TYPES) {
+    if (SPEC[t].md?.includes(head)) return { type: t, rest: text.slice(sp + 1) };
+  }
+  return null;
+}
+
+export function BlockEditor({
+  blocks,
+  setBlocks,
+  onDirty,
+}: {
+  blocks: Block[];
+  setBlocks: (next: Block[]) => void;
+  onDirty: () => void;
+}) {
+  const refs = useRef(new Map<string, HTMLDivElement>());
+  // Which block to put the caret in after the next render, and where.
+  const focusWanted = useRef<{ id: string; at: "start" | "end" } | null>(null);
+  const [slash, setSlash] = useState<{ id: string; q: string } | null>(null);
+
+  const setRef = useCallback((id: string, el: HTMLDivElement | null) => {
+    if (el) refs.current.set(id, el);
+    else refs.current.delete(id);
+  }, []);
+
+  /** Push state into the DOM only where they disagree — the caret rule. */
+  useEffect(() => {
+    for (const b of blocks) {
+      const el = refs.current.get(b.id);
+      if (el && el.textContent !== b.text) el.textContent = b.text;
+    }
+  }, [blocks]);
+
+  useEffect(() => {
+    const want = focusWanted.current;
+    if (!want) return;
+    focusWanted.current = null;
+    const el = refs.current.get(want.id);
+    if (!el) return;
+    el.focus();
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    range.collapse(want.at === "start");
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+  }, [blocks]);
+
+  const caretAtStart = (el: HTMLElement) => {
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return false;
+    const r = sel.getRangeAt(0).cloneRange();
+    r.selectNodeContents(el);
+    r.setEnd(sel.getRangeAt(0).endContainer, sel.getRangeAt(0).endOffset);
+    return r.toString().length === 0;
+  };
+
+  const patch = (i: number, p: Partial<Block>) => {
+    const next = blocks.slice();
+    next[i] = { ...next[i], ...p };
+    setBlocks(next);
+    onDirty();
+  };
+
+  const onInput = (i: number, el: HTMLDivElement) => {
+    const text = el.textContent ?? "";
+    const b = blocks[i];
+
+    // Markdown shortcut, as soon as the marker and its space are there.
+    if (b.type === "p") {
+      const md = mdTypeFor(text);
+      if (md) {
+        const { type: t, rest } = md;
+        const next = blocks.slice();
+        next[i] = { ...b, type: t, text: t === "divider" ? "" : rest, ...(t === "todo" ? { checked: false } : {}) };
+        // A divider is not a place to stand: give it a line underneath.
+        if (t === "divider" && !blocks[i + 1]) next.splice(i + 1, 0, newBlock());
+        setBlocks(next);
+        onDirty();
+        focusWanted.current = { id: t === "divider" ? next[i + 1].id : b.id, at: "end" };
+        return;
+      }
+    }
+
+    if (text.startsWith("/") && b.type === "p") setSlash({ id: b.id, q: text.slice(1).toLowerCase() });
+    else if (slash?.id === b.id) setSlash(null);
+
+    // Text only — never re-render the line being typed in.
+    const next = blocks.slice();
+    next[i] = { ...b, text };
+    setBlocks(next);
+    onDirty();
+  };
+
+  const applySlash = (i: number, type: BlockType) => {
+    const next = blocks.slice();
+    next[i] = { ...next[i], type, text: "", ...(type === "todo" ? { checked: false } : {}) };
+    if (type === "divider" && !next[i + 1]) next.splice(i + 1, 0, newBlock());
+    setSlash(null);
+    setBlocks(next);
+    onDirty();
+    focusWanted.current = { id: type === "divider" ? next[i + 1].id : next[i].id, at: "end" };
+  };
+
+  /**
+   * Start a new block below block i.
+   *
+   * Shared by Enter, by Shift+Enter and by the beforeinput guard, so a
+   * line break can only ever become a new block and never a <br>.
+   */
+  const splitAt = (i: number) => {
+    const b = blocks[i];
+    // A list carries on; everything else drops back to plain text, so
+    // Enter twice at the end of a list gets you out of it.
+    const carry = b.type === "bullet" || b.type === "number" || b.type === "todo";
+    if (carry && b.text.trim() === "") {
+      patch(i, { type: "p", checked: undefined });
+      return;
+    }
+    const fresh = newBlock(carry ? b.type : "p");
+    if (carry && b.type === "todo") fresh.checked = false;
+    const next = blocks.slice();
+    next.splice(i + 1, 0, fresh);
+    setBlocks(next);
+    onDirty();
+    focusWanted.current = { id: fresh.id, at: "start" };
+  };
+
+  /**
+   * The line-break guard.
+   *
+   * A block holds one line and nothing else. A line break that reaches
+   * the DOM becomes a <br>, and textContent reads straight past it —
+   * so several visible lines would save as one run-on string with the
+   * breaks gone for good.
+   *
+   * keydown catches a person pressing Enter, and that path is tested.
+   * It does NOT catch a phone keyboard, an IME, dictation or a paste,
+   * which can insert a paragraph with no key ever going down.
+   * beforeinput is the event the DOM mutation is about to follow, so
+   * it catches those. Belt and braces, not a fix for a seen bug: the
+   * mobile paths are reasoned, not reproduced, because the automation
+   * here cannot produce them.
+   */
+  const onBeforeInput = (e: React.FormEvent<HTMLDivElement>, i: number) => {
+    const ev = e.nativeEvent as InputEvent;
+    if (ev.inputType === "insertParagraph" || ev.inputType === "insertLineBreak") {
+      e.preventDefault();
+      splitAt(i);
+      return;
+    }
+    // Text arriving with its own newlines in it — an IME, a dictation,
+    // an autofill. The DOM would drop the breaks and run the lines
+    // together; turn them into the blocks they are asking to be.
+    if (ev.inputType === "insertText" && ev.data && ev.data.includes("\n")) {
+      e.preventDefault();
+      insertLines(i, e.currentTarget, ev.data);
+    }
+  };
+
+  /**
+   * Put a multi-line string in as real blocks, from wherever it came.
+   *
+   * Lines that start with a marker become that kind of block, so a
+   * list pasted out of WhatsApp arrives as a list.
+   */
+  const insertLines = (i: number, el: HTMLDivElement, text: string) => {
+    const lines = text.split(/\r?\n/).filter((l, k, a) => l.trim() !== "" || k === a.length - 1);
+    if (lines.length === 0) return;
+    const made = lines.map((line) => {
+      const md = mdTypeFor(line);
+      return md && md.type !== "divider"
+        ? { ...newBlock(md.type, md.rest), ...(md.type === "todo" ? { checked: false } : {}) }
+        : newBlock("p", line);
+    });
+    const next = blocks.slice();
+    const head = next[i];
+    // Typing into an empty line replaces it; typing into a line with
+    // words already in it goes after, so nothing is overwritten.
+    const existing = el.textContent ?? head.text;
+    if (existing.trim() === "") next.splice(i, 1, ...made);
+    else {
+      next[i] = { ...head, text: existing };
+      next.splice(i + 1, 0, ...made);
+    }
+    setBlocks(next);
+    onDirty();
+    focusWanted.current = { id: made[made.length - 1].id, at: "end" };
+  };
+
+  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>, i: number) => {
+    const b = blocks[i];
+    const el = e.currentTarget;
+
+    if (slash?.id === b.id && (e.key === "Escape")) {
+      setSlash(null);
+      e.preventDefault();
+      return;
+    }
+
+    if (e.key === "Enter") {
+      e.preventDefault();
+      if (!e.shiftKey && slash?.id === b.id) {
+        const hits = slashHits(slash.q);
+        if (hits.length) { applySlash(i, hits[0]); return; }
+      }
+      // Shift+Enter makes a new block too. A soft break inside a line
+      // would be the one place a block held two lines, and every
+      // reader of the document would have to handle it.
+      splitAt(i);
+      return;
+    }
+
+    if (e.key === "Backspace" && caretAtStart(el)) {
+      // A styled empty line becomes a plain one before it is removed —
+      // one Backspace to undo "make this a heading" is what a person
+      // expects, and it saves them retyping the words.
+      if (b.type !== "p" && b.text === "") {
+        e.preventDefault();
+        patch(i, { type: "p", checked: undefined });
+        return;
+      }
+      if (i > 0) {
+        e.preventDefault();
+        const prev = blocks[i - 1];
+        const next = blocks.slice();
+        next[i - 1] = { ...prev, text: prev.text + b.text };
+        next.splice(i, 1);
+        setBlocks(next);
+        onDirty();
+        focusWanted.current = { id: prev.id, at: prev.text ? "end" : "start" };
+      }
+      return;
+    }
+
+    if (e.key === "ArrowUp" && i > 0 && caretAtStart(el)) {
+      e.preventDefault();
+      focusWanted.current = { id: blocks[i - 1].id, at: "end" };
+      setBlocks(blocks.slice());
+      return;
+    }
+    if (e.key === "ArrowDown" && i < blocks.length - 1) {
+      const sel = window.getSelection();
+      const atEnd = sel && sel.focusOffset === (el.textContent ?? "").length;
+      if (atEnd) {
+        e.preventDefault();
+        focusWanted.current = { id: blocks[i + 1].id, at: "start" };
+        setBlocks(blocks.slice());
+      }
+    }
+  };
+
+  /**
+   * Paste is always plain text, and multi-line paste becomes blocks.
+   *
+   * Never handed to the browser: left alone it pastes the source's
+   * HTML, so copying from a website drops styled spans — and, worse,
+   * <br>s — into a block that is supposed to hold one line of text.
+   * A list pasted from WhatsApp should arrive as a list, not as one
+   * long line.
+   */
+  const onPaste = (e: React.ClipboardEvent<HTMLDivElement>, i: number) => {
+    e.preventDefault();
+    const text = e.clipboardData.getData("text/plain");
+    if (!text.includes("\n")) {
+      // One line: drop it in at the caret as a text node, then let the
+      // normal input path pull it into state.
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount) {
+        const r = sel.getRangeAt(0);
+        r.deleteContents();
+        const node = document.createTextNode(text);
+        r.insertNode(node);
+        r.setStartAfter(node);
+        r.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(r);
+      }
+      onInput(i, e.currentTarget);
+      return;
+    }
+    insertLines(i, e.currentTarget, text);
+  };
+
+  /** A numbered list restarts wherever the run of them starts, so two
+   *  lists separated by a paragraph both begin at 1. */
+  const numberFor = (i: number) => {
+    let n = 1;
+    for (let k = i - 1; k >= 0 && blocks[k].type === "number"; k--) n++;
+    return n;
+  };
+
+  return (
+    <div className="nb-doc">
+      {blocks.map((b, i) => {
+        if (b.type === "divider") {
+          return (
+            <div key={b.id} className="nb-row nb-row--divider">
+              <button
+                type="button"
+                className="nb-del"
+                title="Remove this divider"
+                onClick={() => {
+                  const next = blocks.filter((x) => x.id !== b.id);
+                  setBlocks(next.length ? next : [newBlock()]);
+                  onDirty();
+                }}
+              >
+                ×
+              </button>
+              <hr className="nb-hr" />
+              {/* Keeps the ref map honest for a block with no editable line. */}
+              <span ref={(el) => setRef(b.id, el as unknown as HTMLDivElement | null)} hidden />
+            </div>
+          );
+        }
+
+        return (
+          <div key={b.id} className={`nb-row nb-row--${b.type}`}>
+            {b.type === "bullet" && <span className="nb-marker" aria-hidden>•</span>}
+            {b.type === "number" && (
+              <span className="nb-marker nb-marker--num" aria-hidden>{numberFor(i)}.</span>
+            )}
+            {b.type === "todo" && (
+              <button
+                type="button"
+                role="checkbox"
+                aria-checked={b.checked === true}
+                className={`nb-check${b.checked ? " nb-check--on" : ""}`}
+                onClick={() => patch(i, { checked: !b.checked })}
+              >
+                {b.checked ? "✓" : ""}
+              </button>
+            )}
+
+            <div
+              ref={(el) => setRef(b.id, el)}
+              className={`nb-line nb-line--${b.type}${b.type === "todo" && b.checked ? " nb-line--done" : ""}`}
+              contentEditable
+              suppressContentEditableWarning
+              spellCheck
+              data-placeholder={i === 0 && blocks.length === 1 ? SPEC.p.hint : SPEC[b.type].hint}
+              onBeforeInput={(e) => onBeforeInput(e, i)}
+              onInput={(e) => onInput(i, e.currentTarget)}
+              onKeyDown={(e) => onKeyDown(e, i)}
+              onPaste={(e) => onPaste(e, i)}
+              onBlur={() => { if (slash?.id === b.id) setSlash(null); }}
+            />
+
+            {slash?.id === b.id && (
+              <div className="nb-slash">
+                {slashHits(slash.q).map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    className="nb-slash-item"
+                    // mousedown, not click: click fires after blur, and
+                    // by then the menu has closed itself.
+                    onMouseDown={(e) => { e.preventDefault(); applySlash(i, t); }}
+                  >
+                    <span className="nb-slash-ico">{SPEC[t].icon}</span>
+                    <span>{SPEC[t].label}</span>
+                  </button>
+                ))}
+                {slashHits(slash.q).length === 0 && <div className="nb-slash-none">No block called that</div>}
+              </div>
+            )}
+          </div>
+        );
+      })}
+
+      {/* Clicking under the last line puts you at the end of the page,
+          the way a sheet of paper behaves. */}
+      <div
+        className="nb-tail"
+        onClick={() => {
+          const last = blocks[blocks.length - 1];
+          if (last && last.type !== "divider" && last.text === "") {
+            focusWanted.current = { id: last.id, at: "end" };
+            setBlocks(blocks.slice());
+            return;
+          }
+          const fresh = newBlock();
+          setBlocks([...blocks, fresh]);
+          onDirty();
+          focusWanted.current = { id: fresh.id, at: "start" };
+        }}
+      />
+    </div>
+  );
+}
+
+function slashHits(q: string): BlockType[] {
+  const all = [...BLOCK_TYPES];
+  if (!q) return all;
+  return all.filter((t) => SPEC[t].label.toLowerCase().includes(q) || t.includes(q));
+}

@@ -10,6 +10,7 @@ import { RouteTracker } from "@/components/route-tracker";
 import { Sidebar } from "@/components/sidebar";
 import { TopbarTasksBadge, type TopbarTask } from "@/components/topbar-tasks-badge";
 import { TopbarDiaryBadge, type DiaryBadgeItem } from "@/components/topbar-diary-badge";
+import { canUseNotes } from "@/lib/notes-access";
 import { TopbarIdLookup } from "@/components/topbar-id-lookup";
 import { QuickSearch } from "@/components/quick-search";
 import { canUseQuickSearch, hasSidebarEntriesIn, pagesFor } from "@/lib/nav-registry";
@@ -968,7 +969,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
                   accountant with can_approve_bills → adds Pay Today
                 Roles with zero items get nothing rendered. */}
             {/* Mig 185 — Work Diary (the "kaam ka register") for every user. */}
-            {diaryBadge && <TopbarDiaryBadge count={diaryBadge.count} items={diaryBadge.items} />}
+            {diaryBadge && <TopbarDiaryBadge count={diaryBadge.count} items={diaryBadge.items} canNotes={canUseNotes(profile)} />}
             <TopbarTasksBadge items={buildTopbarTaskItems({
               approvalsBadge,
               billsAuditBadge,
