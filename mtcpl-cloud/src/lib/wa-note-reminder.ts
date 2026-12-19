@@ -7,15 +7,20 @@
 // DORMANT until env MSG91_WA_NOTE_REMINDER_TEMPLATE is set, the same
 // pattern as every other WA feature here. Template body vars:
 //   {{1}} the page title
-//   {{2}} when: "today" / "yesterday" / "4 Jul"
-//   {{3}} the first line of the page, or "(nothing written yet)"
-//   {{4}} the link to the notepad
+//   {{2}} when: "today" / "4 jul 3:30 pm" / "today (every month)"
+//   {{3}} the reminder's own words, or the page's first line
+//
+// THREE variables, and the notepad link is typed into the template
+// rather than passed in. Meta rejects a body whose variables are
+// dense for its length, and it rejects one that ends on a variable —
+// the first draft did both, with the link as {{4}} on the last line.
+// The address never changes, so it is plain text in the template and
+// the body is longer for it. Two problems, one fix.
 //
 // Swept by /api/notes-reminders/run once a morning.
 
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { sendWhatsAppTemplate, normalizeIndianMobile } from "@/lib/wa-send";
-import { appBaseUrl } from "@/lib/wa-diary-mention";
 import {
   REPEAT_LABELS, UNTITLED, firstLine, nextOccurrence, parseBlocks, parseRepeat,
   whenLabel,
@@ -207,9 +212,6 @@ export async function sweepNoteReminders(): Promise<ReminderRun> {
             ).toLowerCase(),
           },
           body_3: { type: "text", value: r.body.replace(/\s+/g, " ").slice(0, 300) },
-          // Leading space so WhatsApp makes the URL tappable when the
-          // approved template glues it to the preceding word.
-          body_4: { type: "text", value: ` ${appBaseUrl()}/notes` },
         },
       });
       out.sent++;
