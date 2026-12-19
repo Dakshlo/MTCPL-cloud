@@ -8,11 +8,27 @@ import { isWhatsAppOtpEnabled } from "@/lib/msg91";
 export default async function LoginPage({
   searchParams,
 }: {
-  searchParams: Promise<{ confirmed?: string; error?: string; reason?: string }>;
+  searchParams: Promise<{
+    confirmed?: string; error?: string; reason?: string; next?: string;
+  }>;
 }) {
   const { user, profile } = await getAuthContext();
 
   if (user && profile) {
+    /**
+     * Somewhere he was already headed wins over every default.
+     *
+     * A reminder's WhatsApp points at one particular page; without
+     * this he signs in and lands on the dashboard with no idea what
+     * he was reminded about. Only a plain internal path is honoured
+     * — "//elsewhere.com" is a path to the browser and a different
+     * site to the user, which is how an open redirect starts.
+     */
+    const wanted = (await searchParams).next;
+    if (wanted && wanted.startsWith("/") && !wanted.startsWith("//")) {
+      redirect(wanted);
+    }
+
     // Developer signing in on a phone goes straight to Settings, so
     // adding a user or hitting the blackout switch is two taps from
     // the login screen. See lib/mobile-landing.ts.

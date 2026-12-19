@@ -50,9 +50,12 @@ type Status = "idle" | "dirty" | "saving" | "saved" | "error";
 export function NotesClient({
   initialNotes,
   initialPrefs,
+  initialOpenId = null,
 }: {
   initialNotes: NoteRow[];
   initialPrefs: NotePrefs;
+  /** Arrived from a reminder's link: open this page straight away. */
+  initialOpenId?: string | null;
 }) {
   const [notes, setNotes] = useState<NoteRow[]>(initialNotes);
   const [prefs, setPrefs] = useState<NotePrefs>(initialPrefs);
@@ -251,6 +254,23 @@ export function NotesClient({
     setStatus("idle");
     setErr(null);
   }, [flush]);
+
+  /**
+   * Arrived from a reminder's link — open that page at once.
+   *
+   * Runs once and only once. StrictMode mounts a component twice in
+   * development, and a second open() would fire a needless fetch and
+   * reset the page's undo history under him; the ref makes the second
+   * mount a no-op. It deliberately does not depend on `open`, so a
+   * later re-render can never re-trigger it.
+   */
+  const deepLinked = useRef(false);
+  useEffect(() => {
+    if (!initialOpenId || deepLinked.current) return;
+    deepLinked.current = true;
+    void open(initialOpenId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialOpenId]);
 
   const addPage = useCallback(async (parentId: string | null) => {
     if (live.current.openId) await flush();

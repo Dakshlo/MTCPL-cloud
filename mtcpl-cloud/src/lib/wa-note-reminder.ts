@@ -10,12 +10,18 @@
 //   {{2}} when: "today" / "4 jul 3:30 pm" / "today (every month)"
 //   {{3}} the reminder's own words, or the page's first line
 //
-// THREE variables, and the notepad link is typed into the template
-// rather than passed in. Meta rejects a body whose variables are
-// dense for its length, and it rejects one that ends on a variable —
-// the first draft did both, with the link as {{4}} on the last line.
-// The address never changes, so it is plain text in the template and
-// the body is longer for it. Two problems, one fix.
+// THREE body variables. Meta rejects a body whose variables are dense
+// for its length, and rejects one that ends on a variable — the first
+// draft did both, with the link as {{4}} on the last line.
+//
+// The link is a BUTTON instead, whose own variable is the page id:
+//
+//   https://mtcpl.org/notes?open={{1}}
+//
+// A button's variable is counted separately from the body's, so it
+// costs nothing against that rule, and it lands him ON the page he
+// was reminded about rather than at the front of the notebook. The
+// page handles arriving there cold: see notes/page.tsx.
 //
 // Swept by /api/notes-reminders/run once a morning.
 
@@ -66,6 +72,8 @@ type Pending = {
   at: string | null;
   hasTime: boolean;
   repeat: Repeat;
+  /** The page to open — for a line, the page it sits on. */
+  noteId: string;
 };
 
 export async function sweepNoteReminders(): Promise<ReminderRun> {
@@ -99,6 +107,7 @@ export async function sweepNoteReminders(): Promise<ReminderRun> {
   }>).map<Pending>((r) => ({
     kind: "page",
     rowId: r.id,
+    noteId: r.id,
     ownerId: r.owner_id,
     title: r.title?.trim() || UNTITLED,
     body: firstLine(parseBlocks(r.body)) || "(nothing written yet)",
@@ -118,6 +127,7 @@ export async function sweepNoteReminders(): Promise<ReminderRun> {
     return {
       kind: "line",
       rowId: r.id,
+      noteId: r.note_id,
       ownerId: r.owner_id,
       title: parent?.title?.trim() || UNTITLED,
       body: r.text?.trim() || "(this reminder has no words on it)",
@@ -212,6 +222,14 @@ export async function sweepNoteReminders(): Promise<ReminderRun> {
             ).toLowerCase(),
           },
           body_3: { type: "text", value: r.body.replace(/\s+/g, " ").slice(0, 300) },
+          // The button's URL suffix: ...?open=<this>. A reminder line
+          // points at the page holding it, not at the line.
+          //
+          // subtype + index are what MSG91 wants for a dynamic URL
+          // button; without them the value is sent as a body variable
+          // and the template rejects the call. Same shape the OTP
+          // template uses — see lib/msg91.
+          button_1: { type: "text", value: r.noteId, subtype: "url", index: "0" },
         },
       });
       out.sent++;

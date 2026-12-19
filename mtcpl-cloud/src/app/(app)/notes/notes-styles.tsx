@@ -592,6 +592,17 @@ export function NotesStyles() {
  * that it slides over the page from the ☰ and closes the moment you
  * pick something.
  */
+/* A phone held upright — where a reminder's link lands. The bar has
+   to carry ☰, the clock, undo/redo and ⋯ in 375px, which it cannot do
+   with a breadcrumb as well. The trail goes: the page's own title is
+   the line underneath it, and the ☰ reaches the rest. */
+@media (max-width: 560px) {
+  .nb-crumbs { display: none; }
+  .nb-bar { gap: 5px; }
+  .nb-due-wrap { margin-left: 0; }
+  .nb-due { max-width: 42vw; overflow: hidden; text-overflow: ellipsis; }
+}
+
 @media (max-width: 860px) {
   .nb { grid-template-columns: 1fr; position: relative; }
   .nb-pages { display: block; }
