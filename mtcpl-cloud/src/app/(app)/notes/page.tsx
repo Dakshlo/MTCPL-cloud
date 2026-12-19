@@ -14,6 +14,7 @@ import { redirect } from "next/navigation";
 import { getAuthContext, requireAuth, getDefaultRouteForProfile } from "@/lib/auth";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { canUseNotes } from "@/lib/notes-access";
+import { TREE_COLUMNS, readUnlocked, visibleRows, type RawNoteRow } from "@/lib/notes-lock";
 import { parsePrefs, type NoteRow } from "@/lib/notes";
 import { NotesClient } from "./notes-client";
 
@@ -54,14 +55,27 @@ export default async function NotesPage({
   const [treeRes, prefRes] = await Promise.all([
     admin
       .from("notes")
-      .select("id, parent_id, title, icon, position, updated_at, due_at, due_has_time, due_repeat")
+      .select(TREE_COLUMNS)
       .eq("owner_id", profile.id)
       .order("position", { ascending: true })
       .order("created_at", { ascending: true }),
     admin.from("profiles").select("notes_prefs").eq("id", profile.id).maybeSingle(),
   ]);
 
-  const notes = (treeRes.data ?? []) as NoteRow[];
+  /**
+   * Cut the locked notebooks out before anything is sent (mig 246).
+   *
+   * This is the whole of the feature's security and it is deliberately
+   * HERE, on the server, not in a filter in the browser. A sealed
+   * notebook's own name goes out — he has to have a door to knock on —
+   * and lock_hash itself never does; everything inside it is dropped
+   * from the array, titles included, because a page called "Money to
+   * give Ramesh" has already said the thing.
+   */
+  const notes: NoteRow[] = visibleRows(
+    (treeRes.data ?? []) as unknown as RawNoteRow[],
+    await readUnlocked(profile.id),
+  );
 
   return (
     <>
@@ -75,8 +89,12 @@ export default async function NotesPage({
         initialNotes={notes}
         initialPrefs={parsePrefs(prefRes.data?.notes_prefs)}
         // Only honour it if it is really his — an id in a URL must
-        // never be a way to ask whether somebody else's page exists.
-        initialOpenId={openId && notes.some((x) => x.id === openId) ? openId : null}
+        // never be a way to ask whether somebody else's page exists —
+        // and not if it is behind a shut door: a reminder's own link
+        // must not walk past the password.
+        initialOpenId={
+          openId && notes.some((x) => x.id === openId && !x.sealed) ? openId : null
+        }
       />
     </>
   );

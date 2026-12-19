@@ -28,9 +28,9 @@
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { sendWhatsAppTemplate, normalizeIndianMobile } from "@/lib/wa-send";
 import {
-  REPEAT_LABELS, UNTITLED, firstLine, nextOccurrence, parseBlocks, parseRepeat,
-  whenLabel,
-  type Repeat,
+  REPEAT_LABELS, UNTITLED, firstLine, lockView, nextOccurrence, parseBlocks,
+  parseRepeat, whenLabel,
+  type LockRow, type Repeat,
 } from "@/lib/notes";
 
 type Admin = ReturnType<typeof createAdminSupabaseClient>;
@@ -161,6 +161,21 @@ export async function sweepNoteReminders(): Promise<ReminderRun> {
    */
   if (!template) return out;
 
+  /**
+   * A reminder off a LOCKED page sends the name and not the words.
+   *
+   * WhatsApp prints the first part of a message on a phone's lock
+   * screen, which is the same glance-over-the-shoulder the password
+   * exists to stop — a lock that reads itself out loud on a phone is
+   * not a lock. He still gets the ping and still knows which notebook
+   * it is about; the sentence itself waits behind the password.
+   *
+   * The lock is judged with an EMPTY open set, deliberately: a cron
+   * has no browser session, so every locked page counts as shut here
+   * however many doors he happens to have open on his laptop.
+   */
+  await withholdLocked(admin, due);
+
   // Stamp first, send second — see the note on `markDone` below.
   const staleBefore = new Date(now.getTime() - STALE_AFTER_DAYS * 86_400_000);
 
@@ -239,4 +254,28 @@ export async function sweepNoteReminders(): Promise<ReminderRun> {
   }
 
   return out;
+}
+
+/**
+ * Blank the body of anything that sits behind a password (mig 246).
+ *
+ * Only the notes belonging to people who actually have something due
+ * are read — four rows on a normal morning, not the whole table.
+ */
+async function withholdLocked(admin: Admin, due: Pending[]): Promise<void> {
+  const owners = [...new Set(due.map((r) => r.ownerId))];
+  if (!owners.length) return;
+
+  const { data } = await admin.from("notes")
+    .select("id, parent_id, lock_hash")
+    .in("owner_id", owners);
+  const rows = (data ?? []) as LockRow[];
+  if (!rows.some((r) => r.lock_hash)) return;        // nobody locks anything
+
+  const { sealed, hidden } = lockView(rows, new Set());
+  for (const r of due) {
+    if (sealed.has(r.noteId) || hidden.has(r.noteId)) {
+      r.body = "(locked — open your notepad to read it)";
+    }
+  }
 }

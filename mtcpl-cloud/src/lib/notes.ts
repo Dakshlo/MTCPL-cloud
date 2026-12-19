@@ -52,12 +52,32 @@ export type NoteRow = {
   due_has_time: boolean;
   /** 'none', or how often it comes back. */
   due_repeat: Repeat;
+  /** This note carries a password of its own (mig 246). */
+  has_lock: boolean;
+  /**
+   * ...and it has not been opened in this browser session, so the
+   * browser has its NAME and nothing else: no body, and none of the
+   * pages inside it are in this array at all. Clicking it asks for
+   * the password. Worked out on the server; see lib/notes-lock.
+   */
+  sealed: boolean;
 };
 
 /** A note with its body — only ever the one being edited. */
 export type NoteFull = NoteRow & { body: Block[] };
 
 export const UNTITLED = "Untitled";
+
+/**
+ * Shortest password a notebook lock will take (mig 246).
+ *
+ * Lives here, not in lib/notes-lock, only because the dialog has to
+ * word itself and notes-lock is server-only. Short on purpose: he is
+ * 60 and this is his own notebook on his own laptop, not a bank, and
+ * a rule demanding a symbol and a capital is how you get the password
+ * written on the desk beside it.
+ */
+export const MIN_LOCK_LENGTH = 4;
 
 /** A new empty block. Ids are only needed to key React rows and to
  *  track the caret, so they never leave the browser session. */
@@ -140,6 +160,59 @@ export function subtreeIds(notes: NoteRow[], rootId: string): Set<string> {
   }
   return out;
 }
+
+/* ── Locks: working out what may be shipped (mig 246) ─────────────
+ *
+ * Pure tree maths, kept HERE rather than in lib/notes-lock so the
+ * reminder sweep can use the same rule without pulling in the cookie
+ * jar — a cron has no session to read one from. The crypto and the
+ * jar stay in notes-lock; this is only the shape of the thing.
+ */
+
+export type LockRow = { id: string; parent_id: string | null; lock_hash?: string | null };
+
+/**
+ * Split a person's notes into what they may see.
+ *
+ *   sealed — carries a lock that has not been opened. Its NAME still
+ *            goes to the browser (there has to be a door to knock on);
+ *            its body never does.
+ *   hidden — lives inside a sealed note. Does not go to the browser at
+ *            all, not even its title.
+ *
+ * Walked from the roots rather than computed per row, so a lock three
+ * levels up still seals a page whose own parent is wide open.
+ */
+export function lockView(
+  rows: LockRow[],
+  unlocked: Set<string>,
+): { sealed: Set<string>; hidden: Set<string> } {
+  const sealed = new Set<string>();
+  const hidden = new Set<string>();
+  const kids = new Map<string | null, LockRow[]>();
+  const known = new Set(rows.map((r) => r.id));
+  for (const r of rows) {
+    // A row whose parent is not in the set is treated as a root, not
+    // dropped — an unreachable note would be a note he cannot get back.
+    const p = r.parent_id && known.has(r.parent_id) ? r.parent_id : null;
+    const list = kids.get(p);
+    if (list) list.push(r); else kids.set(p, [r]);
+  }
+
+  const walk = (parent: string | null, behindShut: boolean, depth: number) => {
+    if (depth > 200) return;                      // malformed data, not a crash
+    for (const r of kids.get(parent) ?? []) {
+      const shut = !!r.lock_hash && !unlocked.has(r.id);
+      if (behindShut) hidden.add(r.id);
+      else if (shut) sealed.add(r.id);
+      walk(r.id, behindShut || shut, depth + 1);
+    }
+  };
+  walk(null, false, 0);
+
+  return { sealed, hidden };
+}
+
 
 /* ── How the page looks ───────────────────────────────────────────
  *

@@ -633,6 +633,119 @@ export function NotesStyles() {
   /* 16px, or iOS zooms the page in on focus and will not zoom back. */
   .nb-search input { font-size: 16px; }
 }
+
+/* ── Locks (mig 246) ───────────────────────────────────────────── */
+
+/* A sealed row reads as shut: the name greys back and the lock sits
+   where its icon would, so the list says which ones are his private
+   ones without anybody having to click to find out. */
+.nb-item-face--sealed .nb-item-name { color: var(--muted); font-style: italic; }
+.nb-item-open { font-size: 10px; opacity: 0.6; flex: 0 0 auto; margin-left: 2px; }
+
+.nb-lockall {
+  margin: 0 12px 10px; padding: 7px 10px; border-radius: 9px;
+  border: 1px solid var(--border); background: var(--surface);
+  color: var(--muted); font: inherit; font-size: 11.5px; font-weight: 700;
+  cursor: pointer; text-align: center;
+}
+.nb-lockall:hover:not(:disabled) {
+  color: var(--text); border-color: color-mix(in srgb, var(--gold) 55%, var(--border));
+}
+.nb-lockall:disabled { opacity: 0.5; cursor: default; }
+
+.nb-locked {
+  flex: 0 0 auto; border: 1px solid color-mix(in srgb, var(--gold) 45%, var(--border));
+  background: color-mix(in srgb, var(--gold) 12%, transparent);
+  color: var(--text); border-radius: 999px; padding: 4px 9px;
+  font: inherit; font-size: 11px; font-weight: 700; cursor: pointer; white-space: nowrap;
+}
+.nb-locked:hover { background: color-mix(in srgb, var(--gold) 22%, transparent); }
+
+/* The menu's own rows. Two lines, because "remove the password" needs
+   to say what that leaves behind and a tooltip is not a place to put
+   something somebody should read before pressing. */
+.nb-menu-row {
+  display: block; width: 100%; text-align: left; border: none; background: none;
+  padding: 8px 10px; border-radius: 8px; cursor: pointer; font: inherit; color: var(--text);
+}
+.nb-menu-row:hover { background: color-mix(in srgb, var(--gold) 12%, transparent); }
+.nb-menu-row span { display: block; font-size: 12.5px; font-weight: 700; }
+.nb-menu-row small {
+  display: block; margin-top: 2px; font-size: 10.5px; line-height: 1.45; color: var(--muted);
+}
+
+/* ── The door ──────────────────────────────────────────────────── */
+
+.nb-gate {
+  max-width: 420px; margin: 0 auto; padding: 12vh 24px 0; text-align: center;
+}
+.nb-gate-ico { font-size: 46px; line-height: 1; margin-bottom: 14px; }
+.nb-gate h1 {
+  font-size: 23px; font-weight: 800; letter-spacing: -0.4px; margin: 0 0 8px;
+  overflow-wrap: anywhere;
+}
+.nb-gate p { font-size: 13.5px; line-height: 1.7; color: var(--muted); margin: 0 0 18px; }
+.nb-gate-form { display: flex; flex-direction: column; gap: 10px; }
+.nb-gate-form input,
+.nb-modal input {
+  width: 100%; padding: 11px 13px; border-radius: 10px;
+  border: 1px solid var(--border); background: var(--surface); color: var(--text);
+  /* 16px, or iOS zooms the page in on focus and will not zoom back —
+     and a password box is the worst place in the app for that, since
+     there is nothing else on screen to pan back to. */
+  font: inherit; font-size: 16px; letter-spacing: 0.08em;
+}
+.nb-gate-form input:focus,
+.nb-modal input:focus {
+  outline: none; border-color: color-mix(in srgb, var(--gold) 65%, var(--border));
+}
+.nb-gate-no, .nb-modal-no {
+  margin: 12px 0 0; font-size: 12.5px; font-weight: 700;
+  color: var(--danger, #c0392b);
+}
+.nb-gate-back {
+  margin-top: 18px; border: none; background: none; cursor: pointer;
+  font: inherit; font-size: 12px; color: var(--muted); text-decoration: underline;
+}
+
+/* ── Setting and removing one ──────────────────────────────────── */
+
+/* Fixed, and a direct child of .nb — nothing above it carries a
+   transform, which would otherwise become the containing block and
+   leave the dialog pinned to a scrolling column instead of the
+   window. This codebase has been bitten by that before. */
+.nb-modal-wrap {
+  position: fixed; inset: 0; z-index: 400;
+  display: flex; align-items: center; justify-content: center; padding: 20px;
+  background: color-mix(in srgb, #000 42%, transparent);
+}
+.nb-modal {
+  width: 100%; max-width: 420px; max-height: 92vh; overflow-y: auto;
+  background: var(--bg); border: 1px solid var(--border); border-radius: 14px;
+  padding: 20px; box-shadow: 0 24px 60px rgba(0,0,0,0.3);
+}
+.nb-modal h2 { font-size: 17px; font-weight: 800; margin: 0 0 8px; letter-spacing: -0.3px; }
+.nb-modal-sub {
+  font-size: 13px; line-height: 1.65; color: var(--muted); margin: 0 0 16px;
+  overflow-wrap: anywhere;
+}
+.nb-modal form { display: flex; flex-direction: column; gap: 10px; }
+.nb-modal-warn {
+  margin: 2px 0 0; padding: 10px 12px; border-radius: 9px;
+  background: color-mix(in srgb, var(--gold) 13%, transparent);
+  border: 1px solid color-mix(in srgb, var(--gold) 38%, var(--border));
+  font-size: 11.5px; line-height: 1.6; color: var(--text);
+}
+.nb-modal-row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 6px; }
+.nb-modal-ghost, .nb-modal-go {
+  border-radius: 9px; padding: 9px 16px; font: inherit; font-size: 12.5px;
+  font-weight: 700; cursor: pointer;
+}
+.nb-modal-ghost { border: 1px solid var(--border); background: var(--surface); color: var(--muted); }
+.nb-modal-go { border: none; background: var(--gold); color: #1a1205; }
+.nb-modal-go--warn { background: var(--danger, #c0392b); color: #fff; }
+.nb-modal-go:disabled, .nb-modal-ghost:disabled { opacity: 0.5; cursor: default; }
+
     `}</style>
   );
 }
