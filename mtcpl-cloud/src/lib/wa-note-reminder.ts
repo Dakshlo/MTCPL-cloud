@@ -16,7 +16,11 @@
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { sendWhatsAppTemplate, normalizeIndianMobile } from "@/lib/wa-send";
 import { appBaseUrl } from "@/lib/wa-diary-mention";
-import { UNTITLED, firstLine, parseBlocks, whenLabel } from "@/lib/notes";
+import {
+  REPEAT_LABELS, UNTITLED, firstLine, nextOccurrence, parseBlocks, parseRepeat,
+  whenLabel,
+  type Repeat,
+} from "@/lib/notes";
 
 type Admin = ReturnType<typeof createAdminSupabaseClient>;
 
@@ -41,6 +45,8 @@ export type ReminderRun = {
   /** Split of `due`: whole pages vs reminder lines inside a page. */
   pages: number;
   lines: number;
+  /** How many were rolled on to their next turn rather than retired. */
+  repeated: number;
 };
 
 /** One thing to ping about, whichever of the two shapes it came from. */
@@ -54,6 +60,7 @@ type Pending = {
   body: string;
   at: string | null;
   hasTime: boolean;
+  repeat: Repeat;
 };
 
 export async function sweepNoteReminders(): Promise<ReminderRun> {
@@ -68,13 +75,13 @@ export async function sweepNoteReminders(): Promise<ReminderRun> {
   // second lives in its own table rather than in the page's body.
   const [pageRes, lineRes] = await Promise.all([
     admin.from("notes")
-      .select("id, owner_id, title, body, due_at, remind_at, due_has_time")
+      .select("id, owner_id, title, body, due_at, remind_at, due_has_time, due_repeat")
       .lte("remind_at", nowIso)
       .is("reminded_at", null)
       .not("remind_at", "is", null)
       .limit(500),
     admin.from("note_reminders")
-      .select("id, owner_id, note_id, text, remind_at, has_time, notes(title)")
+      .select("id, owner_id, note_id, text, remind_at, has_time, repeat, notes(title)")
       .lte("remind_at", nowIso)
       .is("reminded_at", null)
       .limit(500),
@@ -83,20 +90,23 @@ export async function sweepNoteReminders(): Promise<ReminderRun> {
   const pages = ((pageRes.data ?? []) as Array<{
     id: string; owner_id: string; title: string | null;
     body: unknown; due_at: string | null; remind_at: string | null;
-    due_has_time: boolean | null;
+    due_has_time: boolean | null; due_repeat: string | null;
   }>).map<Pending>((r) => ({
     kind: "page",
     rowId: r.id,
     ownerId: r.owner_id,
     title: r.title?.trim() || UNTITLED,
     body: firstLine(parseBlocks(r.body)) || "(nothing written yet)",
-    at: r.due_at ?? r.remind_at,
+    // The firing being announced is remind_at; due_at is only the day
+    // he first set, which on a repeat is months behind by now.
+    at: r.remind_at ?? r.due_at,
     hasTime: r.due_has_time === true,
+    repeat: parseRepeat(r.due_repeat),
   }));
 
   const lines = ((lineRes.data ?? []) as Array<{
     id: string; owner_id: string; note_id: string; text: string | null;
-    remind_at: string; has_time: boolean | null;
+    remind_at: string; has_time: boolean | null; repeat: string | null;
     notes: { title: string | null } | { title: string | null }[] | null;
   }>).map<Pending>((r) => {
     const parent = Array.isArray(r.notes) ? r.notes[0] : r.notes;
@@ -108,6 +118,7 @@ export async function sweepNoteReminders(): Promise<ReminderRun> {
       body: r.text?.trim() || "(this reminder has no words on it)",
       at: r.remind_at,
       hasTime: r.has_time === true,
+      repeat: parseRepeat(r.repeat),
     };
   });
 
@@ -115,9 +126,25 @@ export async function sweepNoteReminders(): Promise<ReminderRun> {
 
   const out: ReminderRun = {
     due: due.length, sent: 0, skippedNoPhone: 0, skippedStale: 0,
-    dormant: !template, pages: pages.length, lines: lines.length,
+    dormant: !template, pages: pages.length, lines: lines.length, repeated: 0,
   };
   if (due.length === 0) return out;
+
+  /**
+   * No template means NOTHING HAPPENS — not even a stamp.
+   *
+   * This went the other way first, and the live data caught it: the
+   * cron was already running, found a real reminder somebody had set
+   * for ten past ten, marked it done and sent nothing, because the
+   * template had not been approved yet. He got silence and the
+   * reminder was spent.
+   *
+   * A dormant feature must leave the world as it found it. Once the
+   * template exists, anything still inside the stale window goes out
+   * on the next sweep; anything older is quietly retired then, which
+   * is what that window is for.
+   */
+  if (!template) return out;
 
   // Stamp first, send second — see the note on `markDone` below.
   const staleBefore = new Date(now.getTime() - STALE_AFTER_DAYS * 86_400_000);
@@ -143,12 +170,22 @@ export async function sweepNoteReminders(): Promise<ReminderRun> {
      * to make somebody turn reminders off. Stamping first risks
      * losing a single ping, which the page itself still shows as due.
      */
-    await admin
-      .from(r.kind === "page" ? "notes" : "note_reminders")
-      .update({ reminded_at: nowIso })
-      .eq("id", r.rowId);
+    const again = r.at ? nextOccurrence(r.at, r.repeat, now) : null;
+    if (again) {
+      // It comes back: move it on rather than retiring it, and leave
+      // reminded_at empty so the next turn is live.
+      await admin
+        .from(r.kind === "page" ? "notes" : "note_reminders")
+        .update({ remind_at: again, reminded_at: null })
+        .eq("id", r.rowId);
+      out.repeated++;
+    } else {
+      await admin
+        .from(r.kind === "page" ? "notes" : "note_reminders")
+        .update({ reminded_at: nowIso })
+        .eq("id", r.rowId);
+    }
 
-    if (!template) continue;                       // dormant: stamped, not sent
     if (r.at && new Date(r.at) < staleBefore) { out.skippedStale++; continue; }
 
     const to = normalizeIndianMobile(phones.get(r.ownerId) ?? null);
@@ -160,7 +197,15 @@ export async function sweepNoteReminders(): Promise<ReminderRun> {
         templateName: template,
         components: {
           body_1: { type: "text", value: r.title.slice(0, 120) },
-          body_2: { type: "text", value: (whenLabel(r.at, r.hasTime) || "today").toLowerCase() },
+          body_2: {
+            type: "text",
+            // What he asked for, in his words: "today", "4 jul",
+            // "today (every month)".
+            value: (
+              (whenLabel(r.at, r.hasTime) || "today") +
+              (r.repeat === "none" ? "" : ` (${REPEAT_LABELS[r.repeat].toLowerCase()})`)
+            ).toLowerCase(),
+          },
           body_3: { type: "text", value: r.body.replace(/\s+/g, " ").slice(0, 300) },
           // Leading space so WhatsApp makes the URL tappable when the
           // approved template glues it to the preceding word.

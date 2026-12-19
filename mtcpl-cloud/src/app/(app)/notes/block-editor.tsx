@@ -33,9 +33,9 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  BLOCK_TYPES, dayToInstant, instantToDay, instantToTime, isOverdue,
-  newBlock, todayInIndia, whenLabel,
-  type Block, type BlockType,
+  BLOCK_TYPES, REPEATS, REPEAT_LABELS, chipLabel, dayToInstant, instantToDay,
+  instantToTime, isOverdue, newBlock, parseRepeat, todayInIndia, whenLabel,
+  type Block, type BlockType, type Repeat,
 } from "@/lib/notes";
 
 /** What a block looks like, and what typing turns into one. */
@@ -84,7 +84,7 @@ function RemindControl({
   block, onSet,
 }: {
   block: Block;
-  onSet: (remindAt: string | null, hasTime: boolean) => void;
+  onSet: (remindAt: string | null, hasTime: boolean, repeat: Repeat) => void;
 }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -108,12 +108,15 @@ function RemindControl({
   const day = instantToDay(block.remindAt) || todayInIndia();
   const time = instantToTime(block.remindAt);
 
-  const set = (d: string, t: string | null) => {
+  const repeat = parseRepeat(block.repeat);
+
+  const set = (d: string, t: string | null, rep: Repeat = repeat) => {
     const iso = dayToInstant(d, t);
-    if (iso) onSet(iso, !!t);
+    if (iso) onSet(iso, !!t, rep);
   };
 
-  const late = isOverdue(block.remindAt);
+  // Something that comes back is never late; its next turn is ahead.
+  const late = repeat === "none" && isOverdue(block.remindAt);
 
   return (
     <div className="nb-rc" ref={box}>
@@ -122,8 +125,12 @@ function RemindControl({
         className={`nb-rc-btn${block.remindAt ? " nb-rc-btn--set" : ""}${late ? " nb-rc-btn--late" : ""}`}
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
+        title={block.remindAt && repeat !== "none"
+          ? `Next: ${whenLabel(block.remindAt, block.hasTime)}` : undefined}
       >
-        {block.remindAt ? whenLabel(block.remindAt, block.hasTime) : "set a time"}
+        {block.remindAt
+          ? `${repeat === "none" ? "" : "🔁 "}${chipLabel(block.remindAt, block.hasTime, repeat)}`
+          : "set a time"}
       </button>
 
       {open && (
@@ -143,16 +150,33 @@ function RemindControl({
             onChange={(e) => set(day, e.target.value || null)}
             aria-label="Time, if you want one"
           />
+
+          <div className="nb-rep" aria-disabled={!block.remindAt}>
+            {REPEATS.map((r) => (
+              <button
+                key={r}
+                type="button"
+                disabled={!block.remindAt}
+                className={`nb-rep-btn${r === repeat ? " nb-rep-btn--on" : ""}`}
+                onClick={() => set(day, block.hasTime ? time : null, r)}
+              >
+                {r === "none" ? "Once" : REPEAT_LABELS[r].replace("Every ", "")}
+              </button>
+            ))}
+          </div>
+
           <p className="nb-duenote">
-            {block.hasTime
-              ? "At that time."
-              : "No time set — it goes out at 8 in the morning."}
+            {repeat !== "none" && block.remindAt
+              ? `${REPEAT_LABELS[repeat]} — next on ${whenLabel(block.remindAt, block.hasTime)}.`
+              : block.hasTime
+                ? "At that time."
+                : "No time set — it goes out at 8 in the morning."}
           </p>
           {block.remindAt && (
             <button
               type="button"
               className="nb-duegone"
-              onClick={() => { onSet(null, false); setOpen(false); }}
+              onClick={() => { onSet(null, false, "none"); setOpen(false); }}
             >
               Remove the reminder
             </button>
@@ -518,7 +542,7 @@ export function BlockEditor({
             {b.type === "remind" && (
               <RemindControl
                 block={b}
-                onSet={(remindAt, hasTime) => patch(i, { remindAt, hasTime })}
+                onSet={(remindAt, hasTime, repeat) => patch(i, { remindAt, hasTime, repeat })}
               />
             )}
 

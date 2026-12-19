@@ -362,6 +362,25 @@ export function NotesStyles() {
   cursor: pointer; font: inherit; font-size: 11.5px; font-weight: 700; color: #b91c1c;
 }
 
+/* Once / day / week / month / year. */
+.nb-rep {
+  display: grid; grid-template-columns: repeat(5, 1fr); gap: 3px;
+  margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border);
+}
+.nb-rep[aria-disabled="true"] { opacity: 0.4; }
+.nb-rep-btn {
+  padding: 5px 1px; border: 1px solid var(--border); border-radius: 7px;
+  background: var(--bg); cursor: pointer;
+  font: inherit; font-size: 9.5px; font-weight: 800; color: var(--muted);
+  letter-spacing: 0.01em; text-transform: capitalize;
+}
+.nb-rep-btn:hover:not(:disabled) { border-color: var(--gold); color: var(--text); }
+.nb-rep-btn:disabled { cursor: default; }
+.nb-rep-btn--on {
+  border-color: var(--gold); color: var(--text);
+  background: color-mix(in srgb, var(--gold) 22%, transparent);
+}
+
 /* The same fact, small, beside the name in the tree. */
 .nb-due-dot {
   flex: 0 0 auto; padding: 1px 6px; border-radius: 999px;

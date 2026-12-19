@@ -18,9 +18,11 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  UNTITLED, childrenOf, dueLabel, instantToDay, instantToTime, isOverdue,
-  newBlock, parseBlocks, todayInIndia, trailOf, whenLabel,
+  REPEATS, REPEAT_LABELS, UNTITLED, childrenOf, chipLabel, instantToDay,
+  instantToTime, isOverdue, newBlock, parseBlocks, todayInIndia, trailOf,
+  whenLabel,
   type Block, type NoteFont, type NotePrefs, type NoteRow, type NoteSize,
+  type Repeat,
 } from "@/lib/notes";
 import {
   createNoteAction, deleteNoteAction, openNoteAction,
@@ -77,6 +79,9 @@ export function NotesClient({
   const [iconPickerFor, setIconPickerFor] = useState<string | null>(null);
   const [dueAt, setDueAt] = useState<string | null>(null);
   const [dueHasTime, setDueHasTime] = useState(false);
+  const [dueRepeat, setDueRepeat] = useState<Repeat>("none");
+  /** When it next goes out. On a repeat this is ahead of dueAt. */
+  const [dueNextAt, setDueNextAt] = useState<string | null>(null);
   const [dueOpen, setDueOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   /** Only to re-render the arrows; the stack itself lives in a ref. */
@@ -240,6 +245,8 @@ export function NotesClient({
     setIcon(r.icon);
     setDueAt(r.dueAt);
     setDueHasTime(r.dueHasTime);
+    setDueRepeat(r.dueRepeat);
+    setDueNextAt(r.nextAt);
     setBlocks(freshBlocks);
     setStatus("idle");
     setErr(null);
@@ -254,7 +261,7 @@ export function NotesClient({
     const row: NoteRow = {
       id: r.id, parent_id: parentId, title: "", icon: null,
       position: Number.MAX_SAFE_INTEGER, updated_at: new Date().toISOString(),
-      due_at: null, due_has_time: false,
+      due_at: null, due_has_time: false, due_repeat: "none",
     };
     setNotes((ns) => [...ns, row]);
     if (parentId) setCollapsed((c) => { const n = new Set(c); n.delete(parentId); return n; });
@@ -266,6 +273,8 @@ export function NotesClient({
     setIcon(null);
     setDueAt(null);
     setDueHasTime(false);
+    setDueRepeat("none");
+    setDueNextAt(null);
     setBlocks(blank);
     setStatus("idle");
     // Straight into the title: a new page with the caret nowhere is a
@@ -352,18 +361,31 @@ export function NotesClient({
    * the same moment as the one in the bar — two places showing the
    * same fact must never disagree, least of all about a deadline.
    */
-  const chooseDue = useCallback(async (day: string | null, time?: string | null) => {
+  const chooseDue = useCallback(async (
+    day: string | null, time?: string | null, repeat?: Repeat, keepOpen?: boolean,
+  ) => {
     const id = live.current.openId;
     if (!id) return;
-    const r = await setNoteDueAction(id, day, time ?? null);
+    const r = await setNoteDueAction(id, day, time ?? null, repeat ?? "none");
     if (!r.ok) { setErr(r.error); return; }
     setDueAt(r.dueAt);
     setDueHasTime(r.hasTime);
-    setNotes((ns) => ns.map((x) =>
-      (x.id === id ? { ...x, due_at: r.dueAt, due_has_time: r.hasTime } : x)));
-    // Picking a time keeps the panel open: they often set the day and
-    // the hour in two taps, and shutting after the first costs a reopen.
-    if (!time) setDueOpen(false);
+    setDueRepeat(r.repeat);
+    setDueNextAt(r.nextAt);
+    setNotes((ns) => ns.map((x) => (x.id === id
+      ? { ...x, due_at: r.dueAt, due_has_time: r.hasTime, due_repeat: r.repeat }
+      : x)));
+    /**
+     * The panel stays open after a date is picked.
+     *
+     * It used to shut on the quick buttons — one tap for the common
+     * case. That was right when a date was all there was; with a time
+     * and a rhythm underneath it, shutting on the first tap puts the
+     * other two out of reach, which is exactly how I first built it
+     * and exactly how it failed. Only clearing closes it; otherwise
+     * a click outside does, which is where the hand is going anyway.
+     */
+    if (!keepOpen || !day) setDueOpen(false);
   }, []);
 
   const trail = openId ? trailOf(notes, openId) : [];
@@ -397,10 +419,12 @@ export function NotesClient({
                 <span className="nb-item-name">{n.title?.trim() || UNTITLED}</span>
                 {n.due_at && (
                   <span
-                    className={`nb-due-dot${isOverdue(n.due_at) ? " nb-due-dot--late" : ""}`}
+                    className={`nb-due-dot${
+                      n.due_repeat === "none" && isOverdue(n.due_at) ? " nb-due-dot--late" : ""
+                    }`}
                     title={`Due ${whenLabel(n.due_at, n.due_has_time)}`}
                   >
-                    {dueLabel(n.due_at)}
+                    {chipLabel(n.due_at, n.due_has_time, n.due_repeat)}
                   </span>
                 )}
               </button>
@@ -515,17 +539,26 @@ export function NotesClient({
               <div className="nb-due-wrap">
                 <button
                   type="button"
-                  className={`nb-due${dueAt ? " nb-due--set" : ""}${isOverdue(dueAt) ? " nb-due--late" : ""}`}
+                  className={`nb-due${dueAt ? " nb-due--set" : ""}${
+                    // A repeating reminder is never "late" — its next
+                    // turn is always ahead of it.
+                    dueRepeat === "none" && isOverdue(dueAt) ? " nb-due--late" : ""
+                  }`}
+                  title={dueNextAt && dueRepeat !== "none"
+                    ? `Next: ${whenLabel(dueNextAt, dueHasTime)}` : undefined}
                   onClick={() => setDueOpen((v) => !v)}
                   aria-expanded={dueOpen}
                 >
-                  ⏰ {dueAt ? whenLabel(dueAt, dueHasTime) : "Remind me"}
+                  {dueRepeat === "none" ? "⏰" : "🔁"}{" "}
+                  {dueAt ? chipLabel(dueAt, dueHasTime, dueRepeat) : "Remind me"}
                 </button>
                 {dueOpen && (
                   <DuePicker
                     dueAt={dueAt}
                     hasTime={dueHasTime}
-                    choose={(d, t) => void chooseDue(d, t)}
+                    repeat={dueRepeat}
+                    nextAt={dueNextAt}
+                    choose={(d, t, rep, keep) => void chooseDue(d, t, rep, keep)}
                     close={() => setDueOpen(false)}
                   />
                 )}
@@ -705,6 +738,37 @@ function IconPicker({ choose, close }: { choose: (e: string | null) => void; clo
 }
 
 /**
+ * Once, or how often it comes back.
+ *
+ * Shown greyed until a date exists, because "every week" with no day
+ * to start from means nothing — and hiding it entirely would make the
+ * panel jump about as soon as he picked a date.
+ */
+function RepeatRow({
+  repeat, pick, disabled,
+}: {
+  repeat: Repeat;
+  pick: (r: Repeat) => void;
+  disabled?: boolean;
+}) {
+  return (
+    <div className="nb-rep" aria-disabled={disabled}>
+      {REPEATS.map((r) => (
+        <button
+          key={r}
+          type="button"
+          disabled={disabled}
+          className={`nb-rep-btn${r === repeat ? " nb-rep-btn--on" : ""}`}
+          onClick={() => pick(r)}
+        >
+          {r === "none" ? "Once" : REPEAT_LABELS[r].replace("Every ", "")}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/**
  * Pick the day this page is for.
  *
  * Three taps for the three answers people actually give — today,
@@ -714,11 +778,13 @@ function IconPicker({ choose, close }: { choose: (e: string | null) => void; clo
  * opens the picker he knows.
  */
 function DuePicker({
-  dueAt, hasTime, choose, close,
+  dueAt, hasTime, repeat, nextAt, choose, close,
 }: {
   dueAt: string | null;
   hasTime: boolean;
-  choose: (day: string | null, time?: string | null) => void;
+  repeat: Repeat;
+  nextAt: string | null;
+  choose: (day: string | null, time?: string | null, repeat?: Repeat, keepOpen?: boolean) => void;
   close: () => void;
 }) {
   const box = useDismiss(close);
@@ -732,9 +798,9 @@ function DuePicker({
     <div className="nb-duebox" ref={box}>
       <div className="nb-menu-label">Remind me on</div>
       <div className="nb-duequick">
-        <button type="button" onClick={() => choose(today)}>Today</button>
-        <button type="button" onClick={() => choose(plus(1))}>Tomorrow</button>
-        <button type="button" onClick={() => choose(plus(7))}>Next week</button>
+        <button type="button" onClick={() => choose(today, hasTime ? time : null, repeat, true)}>Today</button>
+        <button type="button" onClick={() => choose(plus(1), hasTime ? time : null, repeat, true)}>Tomorrow</button>
+        <button type="button" onClick={() => choose(plus(7), hasTime ? time : null, repeat, true)}>Next week</button>
       </div>
       <input
         type="date"
@@ -742,7 +808,7 @@ function DuePicker({
         value={instantToDay(dueAt)}
         min="2020-01-01"
         onChange={(e) => {
-          if (e.target.value) choose(e.target.value, hasTime ? time : null);
+          if (e.target.value) choose(e.target.value, hasTime ? time : null, repeat, true);
         }}
         aria-label="Pick a date"
       />
@@ -750,13 +816,21 @@ function DuePicker({
         type="time"
         className="nb-dueinput nb-duetime"
         value={hasTime ? time : ""}
-        onChange={(e) => choose(day, e.target.value || null)}
+        onChange={(e) => choose(day, e.target.value || null, repeat, true)}
         aria-label="A time, if you want one"
       />
+
+      <RepeatRow
+        repeat={repeat}
+        disabled={!dueAt}
+        pick={(r) => choose(day, hasTime ? time : null, r, true)}
+      />
       <p className="nb-duenote">
-        {hasTime
-          ? "A WhatsApp at that time, to you only."
-          : "No time set — it goes out at 8 in the morning. To you only."}
+        {repeat !== "none" && nextAt
+          ? `${REPEAT_LABELS[repeat]} — next on ${whenLabel(nextAt, hasTime)}. To you only.`
+          : hasTime
+            ? "A WhatsApp at that time, to you only."
+            : "No time set — it goes out at 8 in the morning. To you only."}
       </p>
       {dueAt && (
         <button type="button" className="nb-duegone" onClick={() => choose(null)}>

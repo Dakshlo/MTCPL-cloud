@@ -35,6 +35,8 @@ export type Block = {
   remindAt?: string | null;
   /** remind only — did they pick a clock time, or only a day? */
   hasTime?: boolean;
+  /** remind only — does it come back? See "Repeating" below. */
+  repeat?: Repeat;
 };
 
 export type NoteRow = {
@@ -48,6 +50,8 @@ export type NoteRow = {
   due_at: string | null;
   /** Did they pick a clock time for it, or only a day? */
   due_has_time: boolean;
+  /** 'none', or how often it comes back. */
+  due_repeat: Repeat;
 };
 
 /** A note with its body — only ever the one being edited. */
@@ -302,4 +306,115 @@ export function isOverdue(iso: string | null | undefined): boolean {
 /** The reminder lines inside a page that are actually set. */
 export function reminderBlocks(blocks: Block[]): Block[] {
   return blocks.filter((b) => b.type === "remind" && b.remindAt);
+}
+
+
+/* ── Repeating ─────────────────────────────────────────────────────
+ *
+ * A reminder can come back. Four rhythms, which is as many as anyone
+ * sets by hand: every day, week, month, year. Anything finer belongs
+ * in a calendar, not in a notebook.
+ *
+ * The date the person set never moves. What moves is `remind_at`, the
+ * NEXT firing, which the sweep advances after each one. Migration 245
+ * explains why those have to be two separate columns.
+ */
+
+export const REPEATS = ["none", "daily", "weekly", "monthly", "yearly"] as const;
+export type Repeat = (typeof REPEATS)[number];
+
+/** On the buttons. */
+export const REPEAT_LABELS: Record<Repeat, string> = {
+  none: "Once",
+  daily: "Every day",
+  weekly: "Every week",
+  monthly: "Every month",
+  yearly: "Every year",
+};
+
+/** On the chip, where there is less room. */
+export const REPEAT_SHORT: Record<Repeat, string> = {
+  none: "",
+  daily: "Daily",
+  weekly: "Weekly",
+  monthly: "Monthly",
+  yearly: "Yearly",
+};
+
+export function parseRepeat(v: unknown): Repeat {
+  return REPEATS.includes(v as Repeat) ? (v as Repeat) : "none";
+}
+
+/**
+ * When does this fire next, after `after`?
+ *
+ * Steps in Indian wall-clock time, not in milliseconds: "every month"
+ * means the 5th again, not 30 days later, and a day is a day whatever
+ * its length. India has no daylight saving, so the shift is constant
+ * — but the day/month arithmetic still has to happen on calendar
+ * fields, or a monthly reminder walks backwards through the year.
+ *
+ * It steps until it is genuinely in the future, so a daily reminder
+ * that missed a week of sweeps comes back on today's date rather than
+ * firing seven times to catch up. The cap stops a bad row spinning.
+ */
+export function nextOccurrence(
+  iso: string,
+  repeat: Repeat,
+  after: Date = new Date(),
+): string | null {
+  if (repeat === "none") return null;
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return null;
+
+  // Work on a Date whose UTC fields read as India's wall clock.
+  const wall = new Date(t + IST_OFFSET_MIN * 60_000);
+  // The day of the month he actually chose. Kept so that a monthly
+  // reminder on the 31st does not become "the 28th" for good the
+  // first time it passes through February.
+  const anchorDay = wall.getUTCDate();
+  const cutoff = after.getTime();
+
+  for (let i = 0; i < 500; i++) {
+    switch (repeat) {
+      case "daily":
+        wall.setUTCDate(wall.getUTCDate() + 1);
+        break;
+      case "weekly":
+        wall.setUTCDate(wall.getUTCDate() + 7);
+        break;
+      case "monthly":
+      case "yearly": {
+        const step = repeat === "monthly" ? 1 : 12;
+        const y = wall.getUTCFullYear();
+        const m = wall.getUTCMonth() + step;
+        // Last day of the target month, so the 31st lands on the 30th
+        // or the 28th rather than spilling into the month after.
+        const lastDay = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+        wall.setUTCFullYear(y, m, Math.min(anchorDay, lastDay));
+        break;
+      }
+    }
+    const utc = wall.getTime() - IST_OFFSET_MIN * 60_000;
+    if (utc > cutoff) return new Date(utc).toISOString();
+  }
+  return null;
+}
+
+/**
+ * What the chip says.
+ *
+ * A repeating reminder reads by its rhythm — "Daily 3:30 pm" — not by
+ * its next date. "Tomorrow" on something set to every day is true and
+ * useless; the rhythm is the thing he wants to see at a glance. The
+ * next date goes in the hover.
+ */
+export function chipLabel(
+  iso: string | null | undefined,
+  hasTime?: boolean,
+  repeat: Repeat = "none",
+): string {
+  if (repeat === "none") return whenLabel(iso, hasTime);
+  const t = hasTime ? clockLabel(instantToTime(iso)) : "";
+  return t ? `${REPEAT_SHORT[repeat]} ${t}` : REPEAT_SHORT[repeat];
 }

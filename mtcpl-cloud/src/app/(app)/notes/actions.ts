@@ -22,7 +22,10 @@
 import { requireAuth } from "@/lib/auth";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { canUseNotes } from "@/lib/notes-access";
-import { BLOCK_TYPES, UNTITLED, dayToInstant, parsePrefs, type Block, type BlockType, type NotePrefs } from "@/lib/notes";
+import {
+  BLOCK_TYPES, UNTITLED, dayToInstant, nextOccurrence, parsePrefs, parseRepeat,
+  type Block, type BlockType, type NotePrefs, type Repeat,
+} from "@/lib/notes";
 
 type Ok<T> = { ok: true } & T;
 type Err = { ok: false; error: string };
@@ -106,6 +109,7 @@ export async function saveNoteAction(
                 ? new Date(b.remindAt).toISOString()
                 : null,
             hasTime: b?.hasTime === true,
+            repeat: parseRepeat(b?.repeat),
           }
         : {}),
     };
@@ -166,26 +170,49 @@ async function syncReminderRows(
 
   const { data: existing } = await admin
     .from("note_reminders")
-    .select("block_id, remind_at, reminded_at")
+    .select("block_id, start_at, remind_at, reminded_at, repeat")
     .eq("note_id", noteId);
 
   const was = new Map(
-    ((existing ?? []) as Array<{ block_id: string; remind_at: string; reminded_at: string | null }>)
-      .map((r) => [r.block_id, r]),
+    ((existing ?? []) as Array<{
+      block_id: string; start_at: string; remind_at: string;
+      reminded_at: string | null; repeat: string;
+    }>).map((r) => [r.block_id, r]),
   );
 
   await admin.from("note_reminders").upsert(
     live.map((b) => {
       const prev = was.get(b.id);
-      const moved = !prev || Date.parse(prev.remind_at) !== Date.parse(b.remindAt!);
+      const repeat = parseRepeat(b.repeat);
+
+      /**
+       * Compare against start_at — what he SET — not remind_at.
+       *
+       * On a repeating reminder the sweep has already pushed
+       * remind_at forward to the next turn, while the block in the
+       * body still says the date he typed. Comparing those two would
+       * read as "he changed it" on the very next keystroke, drag the
+       * schedule back to a date that has gone and fire it all over
+       * again. Migration 245 has the long version.
+       */
+      const changed =
+        !prev ||
+        Date.parse(prev.start_at) !== Date.parse(b.remindAt!) ||
+        prev.repeat !== repeat;
+
       return {
         owner_id: ownerId,
         note_id: noteId,
         block_id: b.id,
         text: (b.text ?? "").slice(0, 500),
-        remind_at: b.remindAt!,
+        start_at: b.remindAt!,
         has_time: b.hasTime === true,
-        reminded_at: moved ? null : (prev?.reminded_at ?? null),
+        repeat,
+        // A new or re-dated reminder starts its own schedule; an
+        // untouched one keeps whatever the sweep left behind.
+        ...(changed
+          ? { remind_at: firstFiring(b.remindAt!, repeat)!, reminded_at: null }
+          : { remind_at: prev.remind_at, reminded_at: prev.reminded_at }),
         updated_at: new Date().toISOString(),
       };
     }),
@@ -322,16 +349,17 @@ export async function openNoteAction(
   id: string,
 ): Promise<Ok<{
   title: string; icon: string | null; body: unknown;
-  dueAt: string | null; dueHasTime: boolean;
+  dueAt: string | null; dueHasTime: boolean; dueRepeat: Repeat;
+  nextAt: string | null;
 }> | Err> {
   const profile = await gate();
   if (!profile) return { ok: false, error: "Not allowed." };
   const admin = createAdminSupabaseClient();
   const { data, error } = await admin.from("notes")
-    .select("title, icon, body, due_at, due_has_time").eq("id", id).eq("owner_id", profile.id).maybeSingle();
+    .select("title, icon, body, due_at, due_has_time, due_repeat, remind_at").eq("id", id).eq("owner_id", profile.id).maybeSingle();
   if (error) return { ok: false, error: error.message };
   if (!data) return { ok: false, error: "That page is gone." };
-  return { ok: true, title: data.title ?? UNTITLED, icon: data.icon ?? null, body: data.body, dueAt: data.due_at ?? null, dueHasTime: data.due_has_time === true };
+  return { ok: true, title: data.title ?? UNTITLED, icon: data.icon ?? null, body: data.body, dueAt: data.due_at ?? null, dueHasTime: data.due_has_time === true, dueRepeat: parseRepeat(data.due_repeat), nextAt: data.remind_at ?? null };
 }
 
 
@@ -379,24 +407,54 @@ export async function setNoteDueAction(
   id: string,
   day: string | null,
   time?: string | null,
-): Promise<Ok<{ dueAt: string | null; hasTime: boolean }> | Err> {
+  repeat?: Repeat,
+): Promise<Ok<{
+  dueAt: string | null; hasTime: boolean; repeat: Repeat;
+  /** When it actually goes out next — not the same as dueAt on a repeat. */
+  nextAt: string | null;
+}> | Err> {
   const profile = await gate();
   if (!profile) return { ok: false, error: "Not allowed." };
 
   let dueAt: string | null = null;
   const hasTime = !!(day && time);
+  const rep = day ? parseRepeat(repeat) : "none";
   if (day) {
     dueAt = dayToInstant(day, time ?? null);
     if (!dueAt) return { ok: false, error: "That date did not make sense." };
   }
 
+  const nextAt = firstFiring(dueAt, rep);
+
   const admin = createAdminSupabaseClient();
   const { error } = await admin
     .from("notes")
-    .update({ due_at: dueAt, remind_at: dueAt, due_has_time: hasTime, reminded_at: null })
+    .update({
+      due_at: dueAt,
+      remind_at: nextAt,
+      due_has_time: hasTime,
+      due_repeat: rep,
+      reminded_at: null,
+    })
     .eq("id", id)
     .eq("owner_id", profile.id);
 
   if (error) return { ok: false, error: error.message };
-  return { ok: true, dueAt, hasTime };
+  return { ok: true, dueAt, hasTime, repeat: rep, nextAt };
+}
+
+/**
+ * When a reminder should first go out.
+ *
+ * Usually the moment that was picked. But somebody setting "every
+ * month on the 5th" on the 19th is telling you about next month, not
+ * asking to be shouted at for a date that has gone — so a REPEATING
+ * reminder set in the past skips straight to its next turn. A one-off
+ * in the past is different: that is a thing he has missed, and he
+ * should hear about it.
+ */
+function firstFiring(at: string | null, repeat: Repeat): string | null {
+  if (!at) return null;
+  if (repeat === "none") return at;
+  return Date.parse(at) <= Date.now() ? (nextOccurrence(at, repeat) ?? at) : at;
 }
