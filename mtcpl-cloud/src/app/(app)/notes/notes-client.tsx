@@ -904,7 +904,23 @@ function useDismiss(close: () => void) {
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const away = (e: MouseEvent) => {
-      if (box.current && !box.current.contains(e.target as Node)) close();
+      if (!box.current) return;
+      if (box.current.contains(e.target as Node)) return;
+      /**
+       * A native date or time popup is painted OUTSIDE the page.
+       *
+       * Chrome's little calendar is not in the DOM, so clicking a day
+       * in it reads here as a click somewhere else, and this closed
+       * the panel — destroying the input before its change event
+       * could fire. The date he picked went nowhere and the chip
+       * still read "pick a date". It cost a real reminder.
+       *
+       * The browser keeps focus on the field the whole time that
+       * popup is up, so a click away from us while our own input
+       * still holds focus is that popup, not the page behind it.
+       */
+      if (box.current.contains(document.activeElement)) return;
+      close();
     };
     const esc = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
     const t = window.setTimeout(() => document.addEventListener("mousedown", away), 0);

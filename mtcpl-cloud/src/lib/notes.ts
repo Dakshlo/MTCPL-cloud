@@ -290,7 +290,9 @@ export function dayToInstant(ymd: string, hhmm?: string | null): string | null {
   let hh = DEFAULT_REMIND_HOUR_IST;
   let mi = 0;
   if (hhmm) {
-    const t = /^(\d{1,2}):(\d{2})$/.exec(hhmm.trim());
+    // Seconds tolerated: some browsers hand back "14:30:00" from a
+    // time field, and refusing that silently dropped the whole date.
+    const t = /^(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(hhmm.trim());
     if (!t) return null;
     hh = Number(t[1]);
     mi = Number(t[2]);

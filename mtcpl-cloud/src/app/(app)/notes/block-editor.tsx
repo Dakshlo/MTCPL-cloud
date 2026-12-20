@@ -92,7 +92,19 @@ function RemindControl({
   useEffect(() => {
     if (!open) return;
     const away = (e: MouseEvent) => {
-      if (box.current && !box.current.contains(e.target as Node)) setOpen(false);
+      if (!box.current) return;
+      if (box.current.contains(e.target as Node)) return;
+      /**
+       * A native date popup lives outside the page — see the same
+       * guard on useDismiss in notes-client. Clicking a day in
+       * Chrome's calendar used to close this panel and take the
+       * input down with it before onChange ran, so the date was
+       * dropped and the line still said "set a time". Focus stays
+       * on our own field while that popup is up, which is how we
+       * tell it apart from a click on the page behind.
+       */
+      if (box.current.contains(document.activeElement)) return;
+      setOpen(false);
     };
     const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
     // Next tick, or the very click that opened this closes it again.
@@ -115,6 +127,12 @@ function RemindControl({
     if (iso) onSet(iso, !!t, rep);
   };
 
+  // Three taps that never touch the browser's own calendar — the
+  // page-level picker has had these from the start, and this one not
+  // having them is why every date here went through the native popup.
+  const plus = (k: number) =>
+    new Date(Date.parse(todayInIndia()) + k * 86_400_000).toISOString().slice(0, 10);
+
   // Something that comes back is never late; its next turn is ahead.
   const late = repeat === "none" && isOverdue(block.remindAt);
 
@@ -136,6 +154,11 @@ function RemindControl({
       {open && (
         <div className="nb-rc-box">
           <div className="nb-menu-label">Remind me on</div>
+          <div className="nb-duequick">
+            <button type="button" onClick={() => set(todayInIndia(), block.hasTime ? time : null)}>Today</button>
+            <button type="button" onClick={() => set(plus(1), block.hasTime ? time : null)}>Tomorrow</button>
+            <button type="button" onClick={() => set(plus(7), block.hasTime ? time : null)}>Next week</button>
+          </div>
           <input
             type="date"
             className="nb-dueinput"
