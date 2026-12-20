@@ -1007,7 +1007,24 @@ function DuePicker({
 
   return (
     <div className="nb-duebox" ref={box}>
-      <div className="nb-menu-label">Remind me on</div>
+      {/*
+        The one destructive button lives UP HERE, beside the heading.
+
+        It used to be a wide red bar along the bottom, directly under
+        the time field — which is precisely where the browser's own
+        time list drops down and then disappears. Choose a time, go to
+        tap something, and the tap lands on "Remove the date". It
+        happened to him over and over. Nothing that throws work away
+        belongs under a popup that is about to vanish.
+      */}
+      <div className="nb-duehead">
+        <span className="nb-menu-label">Remind me on</span>
+        {dueAt && (
+          <button type="button" className="nb-duedrop" onClick={() => choose(null)}>
+            Remove
+          </button>
+        )}
+      </div>
       <div className="nb-duequick">
         <button type="button" onClick={() => choose(today, hasTime ? time : null, repeat, true)}>Today</button>
         <button type="button" onClick={() => choose(plus(1), hasTime ? time : null, repeat, true)}>Tomorrow</button>
@@ -1043,11 +1060,6 @@ function DuePicker({
             ? "A WhatsApp at that time, to you only."
             : "No time set — it goes out at 8 in the morning. To you only."}
       </p>
-      {dueAt && (
-        <button type="button" className="nb-duegone" onClick={() => choose(null)}>
-          Remove the date
-        </button>
-      )}
     </div>
   );
 }

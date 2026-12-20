@@ -153,7 +153,20 @@ function RemindControl({
 
       {open && (
         <div className="nb-rc-box">
-          <div className="nb-menu-label">Remind me on</div>
+          {/* Remove sits beside the heading, not under the time
+              field — see the same note on DuePicker in notes-client. */}
+          <div className="nb-duehead">
+            <span className="nb-menu-label">Remind me on</span>
+            {block.remindAt && (
+              <button
+                type="button"
+                className="nb-duedrop"
+                onClick={() => { onSet(null, false, "none"); setOpen(false); }}
+              >
+                Remove
+              </button>
+            )}
+          </div>
           <div className="nb-duequick">
             <button type="button" onClick={() => set(todayInIndia(), block.hasTime ? time : null)}>Today</button>
             <button type="button" onClick={() => set(plus(1), block.hasTime ? time : null)}>Tomorrow</button>
@@ -195,15 +208,6 @@ function RemindControl({
                 ? "At that time."
                 : "No time set — it goes out at 8 in the morning."}
           </p>
-          {block.remindAt && (
-            <button
-              type="button"
-              className="nb-duegone"
-              onClick={() => { onSet(null, false, "none"); setOpen(false); }}
-            >
-              Remove the reminder
-            </button>
-          )}
         </div>
       )}
     </div>

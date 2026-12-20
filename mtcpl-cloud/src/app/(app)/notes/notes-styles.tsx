@@ -356,11 +356,18 @@ export function NotesStyles() {
   font: inherit; font-size: 16px;
 }
 .nb-duenote { margin: 8px 2px 0; font-size: 10.5px; line-height: 1.5; color: var(--muted); }
-.nb-duegone {
-  width: 100%; margin-top: 8px; padding: 7px; border: none;
-  border-top: 1px solid var(--border); border-radius: 0; background: none;
-  cursor: pointer; font: inherit; font-size: 11.5px; font-weight: 700; color: #b91c1c;
+
+/* Heading row: the label, and the one button that throws work away.
+   Kept here at the top, clear of where a native date/time popup
+   drops and then vanishes. */
+.nb-duehead { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.nb-duehead .nb-menu-label { padding-bottom: 6px; }
+.nb-duedrop {
+  flex: 0 0 auto; padding: 1px 6px 2px; border: 1px solid transparent;
+  border-radius: 6px; background: none; cursor: pointer;
+  font: inherit; font-size: 10.5px; font-weight: 700; color: #b91c1c;
 }
+.nb-duedrop:hover { border-color: #fecaca; background: rgba(220,38,38,0.08); }
 
 /* Once / day / week / month / year. */
 .nb-rep {

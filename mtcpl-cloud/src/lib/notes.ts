@@ -105,6 +105,27 @@ export function parseBlocks(raw: unknown): Block[] {
       type,
       text: typeof r.text === "string" ? r.text : "",
       ...(type === "todo" ? { checked: r.checked === true } : {}),
+      /**
+       * A reminder line's clock has to come back too.
+       *
+       * This function predates the reminder block and carried only
+       * the tick on a to-do, so every read from the database handed
+       * the editor a reminder with no date on it — and the first
+       * autosave after that wrote the empty one back over the real
+       * one. The date survived until the moment he left the page and
+       * returned, which is exactly how it was reported: set it, come
+       * back, and the line says "set a time" again.
+       */
+      ...(type === "remind"
+        ? {
+            remindAt:
+              typeof r.remindAt === "string" && Number.isFinite(Date.parse(r.remindAt))
+                ? r.remindAt
+                : null,
+            hasTime: r.hasTime === true,
+            repeat: parseRepeat(r.repeat),
+          }
+        : {}),
     });
   }
   // Never hand back an empty document: the editor needs a line to put
