@@ -215,11 +215,10 @@ export function allowedDepartmentsForRole(role: AppRole): Department[] {
       return ["production", "finance", "invoicing", "inventory", "register", "maintenance", "salary", "vehicles", "land"];
     // Mig 058 follow-on (Daksh): ACCOUNTANT★ gets a Finance / Invoicing
     // switcher. Mig 189 — Salary/PF added (they run the bank sheet).
-    // Dec 2026 (Daksh) — Land added: accountant★ keeps the land papers
-    // and knows which guarantee each one is sitting behind. The plain
-    // accountant deliberately does NOT get it.
+    // Land was here for a week and is not any more — Daksh narrowed it
+    // to owner + dev. See LAND_ROLES in lib/land-access.
     case "accountant_star":
-      return ["finance", "invoicing", "salary", "land"];
+      return ["finance", "invoicing", "salary"];
     // Mig 061 follow-on (Daksh): crosscheck audits both bills
     // (Finance) and inventory movements (mig 041 audit queue), so
     // they get a 2-tile Finance / Inventory switcher. Without it

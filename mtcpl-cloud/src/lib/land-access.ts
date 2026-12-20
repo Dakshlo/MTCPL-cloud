@@ -3,16 +3,16 @@ import type { AppRole } from "@/lib/types";
 /**
  * Land department access (mig 247, Dec 2026).
  *
- * Daksh: "only owner and accountant plus will use it" — so owner,
- * ACCOUNTANT★ (the final-audit role), and developer.
+ * Owner and developer, and nobody else. It was built for owner +
+ * ACCOUNTANT★ on the first pass; Daksh narrowed it the same week —
+ * "keep land for only dev and owner naresh, from all other drop that".
  *
- * The plain ACCOUNTANT is deliberately NOT included. That is the
- * opposite of Vehicles, where the plain accountant is in and
- * accountant★ is out, and it was asked for that way: the person who
- * renews a PUC is not the person who knows which guarantee a registry
- * is sitting behind.
+ * So this is Naresh's and Daksh's. Land papers are not accounts: a
+ * registry sitting behind a bank guarantee is not something the
+ * final-audit role needs to read to do its job, and the smaller the
+ * list the less there is to get wrong.
  *
- * One list, imported by every gate — the page, the detail page and
+ * One list, imported by every gate — the board, the detail page and
  * each server action. Written out role-by-role in eight places is the
  * shape that drifts: add a role, miss one gate, and you get a hole.
  * Same reasoning as vehicles-access.ts.
@@ -21,7 +21,7 @@ import type { AppRole } from "@/lib/types";
  * regardless, but it stays listed so this array also reads as "who may
  * use Land".
  */
-export const LAND_ROLES: AppRole[] = ["owner", "developer", "accountant_star"];
+export const LAND_ROLES: AppRole[] = ["owner", "developer"];
 
 export function canUseLand(
   p: { role: AppRole } | { role: string } | null | undefined,

@@ -20,6 +20,22 @@ import {
 import { LandForm } from "../land-client";
 import { areaLine, whereLine, type CustodyMove, type Land, type LandDoc } from "../_types";
 
+/**
+ * Chrome's address autofill, off.
+ *
+ * The fields here are called village, district, state and name — the
+ * exact words Chrome's address heuristic looks for — so opening the
+ * form dropped a saved address card over the top of it, offering to
+ * fill a plot's village with somebody's home town. autoComplete="off"
+ * alone is famously ignored on address forms; an UNRECOGNISED token is
+ * what Chrome actually honours, so each field gets its own.
+ */
+const noFill = (field: string) => ({
+  autoComplete: `ld-${field}`,
+  "data-1p-ignore": true,
+  "data-lpignore": "true",
+} as const);
+
 const BUCKET = "land-docs";
 
 const fmtDay = (d: string | null) =>
@@ -362,25 +378,25 @@ function MoveSheet({
             : "They come back into our hands. Where they had been stays in the history."}
         </p>
 
-        <form onSubmit={submit}>
-          <input type="hidden" name="land_id" value={land.id} />
-          <input type="hidden" name="to_custody" value={to} />
+        <form onSubmit={submit} autoComplete="off">
+          <input type="hidden" name="land_id" {...noFill("land_id")} value={land.id} />
+          <input type="hidden" name="to_custody" {...noFill("to_custody")} value={to} />
           <div className="ld-form">
             {to === "bank" && (
               <>
                 <F wide label="Which bank">
-                  <input name="bank_name" required autoFocus placeholder="HDFC Bank, Rohtak" />
+                  <input name="bank_name" {...noFill("bank_name")} required autoFocus placeholder="HDFC Bank, Rohtak" />
                 </F>
                 <F wide label="Against what" hint="the project, guarantee or loan">
-                  <input name="pledged_for" placeholder="Baba Mastnath temple BG" />
+                  <input name="pledged_for" {...noFill("pledged_for")} placeholder="Baba Mastnath temple BG" />
                 </F>
               </>
             )}
             <F label={to === "bank" ? "Handed over on" : "Came back on"}>
-              <input name="moved_on" type="date" defaultValue={today} />
+              <input name="moved_on" {...noFill("moved_on")} type="date" defaultValue={today} />
             </F>
             <F label="Note" hint="optional">
-              <input name="note" placeholder="Given to Sharma ji" />
+              <input name="note" {...noFill("note")} placeholder="Given to Sharma ji" />
             </F>
           </div>
 

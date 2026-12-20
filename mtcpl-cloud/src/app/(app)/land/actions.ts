@@ -163,7 +163,11 @@ export async function prepareLandUploadAction(
     if (Array.isArray(raw)) names = raw.filter((n) => n && typeof n.name === "string");
   } catch { /* ignore */ }
   if (!names.length) return { ok: false, error: "No files to upload." };
-  if (names.length > 15) return { ok: false, error: "Fifteen files at a time." };
+  // A registry runs to 15 pages and a patta can run longer, so the cap
+  // has to sit well clear of one document's worth — landing on exactly
+  // fifteen would refuse the very thing this is for. There is no limit
+  // on how many a plot ends up with; this only paces one upload.
+  if (names.length > 40) return { ok: false, error: "Forty pages at a time — send the rest in a second go." };
 
   const uploads: Array<{ name: string; path: string; token: string }> = [];
   for (const n of names) {

@@ -60,10 +60,79 @@ export function LandStyles() {
   font: inherit; font-size: 16px;
 }
 
+/* ── The place tree ────────────────────────────────────────────── */
+.ld-body { display: grid; gap: 14px; grid-template-columns: 232px minmax(0, 1fr); align-items: start; }
+.ld-board { min-width: 0; }
+
+.ld-tree {
+  position: sticky; top: 12px; padding: 10px 8px 12px;
+  border: 1px solid var(--border); border-radius: 13px;
+  background: var(--surface); max-height: calc(100vh - 120px); overflow: auto;
+}
+.ld-tree-h {
+  padding: 0 6px 8px; font-size: 10.5px; font-weight: 800;
+  letter-spacing: 0.09em; text-transform: uppercase; color: var(--muted);
+}
+.ld-tree-empty { padding: 10px 7px; font-size: 12px; color: var(--muted); line-height: 1.5; }
+
+.ld-node {
+  display: flex; align-items: center; gap: 3px; width: 100%;
+  padding: 1px 6px 1px 8px; border: none; border-radius: 8px;
+  background: none; text-align: left; color: var(--text);
+}
+.ld-node:hover { background: color-mix(in srgb, var(--hand) 7%, transparent); }
+.ld-node--on {
+  background: color-mix(in srgb, var(--hand) 14%, transparent);
+  box-shadow: inset 2px 0 0 var(--hand);
+}
+.ld-node--root { margin-bottom: 3px; cursor: pointer; font: inherit; }
+
+.ld-node-arrow {
+  flex: 0 0 15px; width: 15px; padding: 0; border: none; background: none;
+  cursor: pointer; font: inherit; font-size: 9px; color: var(--muted); line-height: 1;
+}
+.ld-node-arrow:hover { color: var(--text); }
+.ld-node-arrow--leaf { cursor: default; }
+
+.ld-node-label {
+  flex: 1 1 auto; min-width: 0; padding: 5px 2px; border: none; background: none;
+  cursor: pointer; text-align: left; font: inherit; font-size: 12.5px;
+  font-weight: 600; color: inherit;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ld-node--on > .ld-node-label { font-weight: 800; }
+.ld-node-n {
+  flex: 0 0 auto; padding: 1px 6px; border-radius: 999px;
+  background: var(--bg); font-size: 10.5px; font-weight: 700; color: var(--muted);
+}
+
+/* The tree is a drawer on a phone; the toggle only exists there. */
+.ld-places-toggle { display: none; }
+
+@media (max-width: 860px) {
+  .ld-body { grid-template-columns: minmax(0, 1fr); }
+  .ld-places-toggle { display: inline-block; }
+  .ld-tree { display: none; }
+  .ld-tree--open { display: block; position: static; max-height: 46vh; margin-bottom: 4px; }
+}
+
+/* ── Where you are standing ────────────────────────────────────── */
+.ld-crumbs {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 2px;
+  margin-bottom: 10px; font-size: 12.5px;
+}
+.ld-crumbs button {
+  padding: 3px 7px; border: none; border-radius: 7px; background: none;
+  cursor: pointer; font: inherit; font-size: 12.5px; font-weight: 700; color: var(--text);
+}
+.ld-crumbs button:hover { background: var(--bg); }
+.ld-crumb-sep { color: var(--muted); }
+.ld-crumb-x { margin-left: 4px; font-size: 11px !important; color: var(--muted) !important; }
+
 /* ── The board ─────────────────────────────────────────────────── */
 .ld-grid {
   display: grid; gap: 12px;
-  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(258px, 1fr));
 }
 .ld-card {
   position: relative; display: block; text-align: left;
