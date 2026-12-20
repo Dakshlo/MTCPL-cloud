@@ -16,6 +16,7 @@
 
 import type { AppRole } from "@/lib/types";
 import { VEHICLES_ROLES } from "@/lib/vehicles-access";
+import { LAND_ROLES } from "@/lib/land-access";
 import type { Department } from "@/lib/departments";
 import { canViewCncCosts, canViewCutterCosts, canViewVariousCosting } from "@/lib/expenses-permissions";
 import { canSeeMarketNews } from "@/lib/market-news-access";
@@ -471,6 +472,24 @@ export const navEntries: NavEntry[] = [
     icon: "🚗",
     roles: VEHICLES_ROLES,
     department: "vehicles",
+  },
+  // ── LAND section (mig 247) — the register of the land we own and of
+  //    where its papers are: in our hands, or with a bank against a
+  //    guarantee. Owner / dev / ACCOUNTANT★ (not the plain accountant).
+  //    One page: the board does the filtering itself, and a second
+  //    sidebar entry per custody state would just duplicate the pills.
+  {
+    type: "divider",
+    label: "LAND",
+    roles: LAND_ROLES,
+    department: "land",
+  },
+  {
+    href: "/land",
+    label: "Land register",
+    icon: "🏞️",
+    roles: LAND_ROLES,
+    department: "land",
   },
   // ── ACCOUNTS section (Finance department, mig 028 + 037 crosscheck) ──
   {

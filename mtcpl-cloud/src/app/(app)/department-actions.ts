@@ -21,10 +21,21 @@ import {
   allowedDepartmentsForRole,
   canSwitchDepartment,
   departmentLandingFor,
+  DEPARTMENTS,
   type Department,
 } from "@/lib/departments";
 
-const VALID_DEPTS: ReadonlyArray<Department> = ["production", "finance", "inventory", "invoicing", "register", "maintenance", "salary", "vehicles"];
+/**
+ * Derived, not typed out by hand.
+ *
+ * This was a literal list, and adding Land to DEPARTMENTS left it
+ * behind: an unknown name falls through to "production" below, so
+ * clicking the new tile refused with "Your role can't open
+ * production." — a message about a department nobody had asked for.
+ * The settings copy of this list already derived itself; this one now
+ * does too, so the next department cannot miss it.
+ */
+const VALID_DEPTS: ReadonlyArray<Department> = DEPARTMENTS.map((d) => d.id);
 
 export type SwitchDepartmentResult =
   | { ok: true; href: string }

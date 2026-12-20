@@ -35,7 +35,7 @@
 import type { AppRole } from "@/lib/types";
 import { canUseCncTools } from "@/lib/cnc-tool-permissions";
 
-export type Department = "production" | "finance" | "inventory" | "invoicing" | "register" | "maintenance" | "salary" | "vehicles";
+export type Department = "production" | "finance" | "inventory" | "invoicing" | "register" | "maintenance" | "salary" | "vehicles" | "land";
 
 /** Static metadata for the switcher pill row. Order here = order in
  *  the UI. */
@@ -119,6 +119,17 @@ export const DEPARTMENTS: ReadonlyArray<{
     landingHref: "/vehicles",
     tooltip: "Vehicle documents — EMI · insurance · PUC · fitness expiries",
   },
+  {
+    // Mig 247 — Land: the register of the land we own and of where its
+    // papers are. In our hands, or with a bank against a guarantee.
+    // Owner / developer / ACCOUNTANT★ — NOT the plain accountant, which
+    // is the opposite of Vehicles and was asked for that way.
+    id: "land",
+    label: "Land",
+    icon: "🏞️",
+    landingHref: "/land",
+    tooltip: "Land papers — in hand or with a bank, and what they are pledged for",
+  },
 ] as const;
 
 const FINANCE_PREFIXES = ["/accounts"] as const;
@@ -131,6 +142,7 @@ const REGISTER_PREFIXES = ["/activity-register"] as const;
 const MAINTENANCE_PREFIXES = ["/maintenance"] as const;
 const SALARY_PREFIXES = ["/salary"] as const;
 const VEHICLES_PREFIXES = ["/vehicles"] as const;
+const LAND_PREFIXES = ["/land"] as const;
 
 /**
  * Given a request pathname, return which department owns it. Used by
@@ -160,6 +172,9 @@ export function departmentForRoute(pathname: string): Department {
   }
   for (const p of VEHICLES_PREFIXES) {
     if (pathname === p || pathname.startsWith(p + "/")) return "vehicles";
+  }
+  for (const p of LAND_PREFIXES) {
+    if (pathname === p || pathname.startsWith(p + "/")) return "land";
   }
   return "production";
 }
@@ -197,11 +212,14 @@ export function allowedDepartmentsForRole(role: AppRole): Department[] {
   switch (role) {
     case "developer":
     case "owner":
-      return ["production", "finance", "invoicing", "inventory", "register", "maintenance", "salary", "vehicles"];
+      return ["production", "finance", "invoicing", "inventory", "register", "maintenance", "salary", "vehicles", "land"];
     // Mig 058 follow-on (Daksh): ACCOUNTANT★ gets a Finance / Invoicing
     // switcher. Mig 189 — Salary/PF added (they run the bank sheet).
+    // Dec 2026 (Daksh) — Land added: accountant★ keeps the land papers
+    // and knows which guarantee each one is sitting behind. The plain
+    // accountant deliberately does NOT get it.
     case "accountant_star":
-      return ["finance", "invoicing", "salary"];
+      return ["finance", "invoicing", "salary", "land"];
     // Mig 061 follow-on (Daksh): crosscheck audits both bills
     // (Finance) and inventory movements (mig 041 audit queue), so
     // they get a 2-tile Finance / Inventory switcher. Without it

@@ -1,3 +1,7 @@
+// Type-only, so it erases at compile time: departments.ts imports
+// AppRole from here, and a value import would be a real cycle.
+import type { Department } from "@/lib/departments";
+
 export type AppRole =
   | "developer"
   | "owner"
@@ -110,16 +114,13 @@ export type Profile = {
    *  sync with the CHECK constraint on profiles.active_department and with
    *  the Department union in src/lib/departments.ts. Reopening the app lands
    *  the user back in this department (see getDefaultRouteForProfile).
-   *  Defaults to 'production' for existing accounts. */
-  active_department?:
-    | "production"
-    | "finance"
-    | "inventory"
-    | "invoicing"
-    | "register"
-    | "maintenance"
-    | "salary"
-    | null;
+   *  Defaults to 'production' for existing accounts.
+   *
+   *  Was a second hand-typed union and had already fallen a department
+   *  behind ('vehicles' was never added, mig 204). It now IS the
+   *  Department union, so it cannot drift again — the only copy left to
+   *  keep in step is the CHECK constraint on the column itself. */
+  active_department?: Department | null;
   /** Migration 074 — carving-head-lite flag. When TRUE, the user can
    *  access /carving (Unassigned + Active + Carving Done, but NOT
    *  Awaiting Review) and /slabs (Required Sizes) in addition to

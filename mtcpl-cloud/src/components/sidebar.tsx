@@ -31,6 +31,7 @@ const DEPT_ACCENTS: Record<Department, string> = {
   maintenance:"#3f8f86",  // teal — machines / upkeep (mig 108–110)
   salary:     "#9c5f6e",  // rosewood — people + payroll (mig 189)
   vehicles:   "#4f6d9c",  // steel blue — fleet + road documents (mig 204)
+  land:       "#6d8f3f",  // olive — earth / the land register (mig 247)
 };
 
 
@@ -231,7 +232,17 @@ export function Sidebar({
       }
       // One navigation. This used to be redirect() inside the action
       // AND router.refresh() here, which fetched the destination twice.
-      router.push(res.href);
+      if (res.href === pathname) {
+        // Already standing on the destination. push() to the URL you
+        // are on is a no-op, so the activeDepartment prop never lands
+        // and the safety net below fires "that switch didn't go
+        // through" — on a switch that went through perfectly. refresh()
+        // re-fetches the layout so the prop arrives. No double fetch:
+        // this branch replaces the push, it does not follow it.
+        router.refresh();
+      } else {
+        router.push(res.href);
+      }
       // `switching` drops in the effect above, once the new
       // activeDepartment prop actually lands — so the bar covers the
       // whole visible transition rather than just the action's promise.
