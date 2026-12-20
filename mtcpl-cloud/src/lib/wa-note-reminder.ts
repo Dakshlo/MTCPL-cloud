@@ -58,6 +58,10 @@ export type ReminderRun = {
   lines: number;
   /** How many were rolled on to their next turn rather than retired. */
   repeated: number;
+  /** Sends MSG91 refused. These are put back and tried again. */
+  failed: number;
+  /** Why they were refused, for the trail. At most a handful. */
+  errors: string[];
 };
 
 /** One thing to ping about, whichever of the two shapes it came from. */
@@ -142,8 +146,9 @@ export async function sweepNoteReminders(): Promise<ReminderRun> {
   const out: ReminderRun = {
     due: due.length, sent: 0, skippedNoPhone: 0, skippedStale: 0,
     dormant: !template, pages: pages.length, lines: lines.length, repeated: 0,
+    failed: 0, errors: [],
   };
-  if (due.length === 0) return out;
+  if (due.length === 0) { await recordRun(admin, out); return out; }
 
   /**
    * No template means NOTHING HAPPENS — not even a stamp.
@@ -159,7 +164,7 @@ export async function sweepNoteReminders(): Promise<ReminderRun> {
    * on the next sweep; anything older is quietly retired then, which
    * is what that window is for.
    */
-  if (!template) return out;
+  if (!template) { await recordRun(admin, out); return out; }
 
   /**
    * A reminder off a LOCKED page sends the name and not the words.
@@ -248,12 +253,59 @@ export async function sweepNoteReminders(): Promise<ReminderRun> {
         },
       });
       out.sent++;
-    } catch {
-      /* one bad number must not stop the rest of the morning's pings */
+    } catch (e) {
+      /**
+       * A refused send is PUT BACK, and the reason is written down.
+       *
+       * This used to be an empty catch. It cost a real morning: a
+       * reminder was set, the stamp went on, MSG91 refused the call,
+       * and the row then looked done for ever. He got silence, and
+       * there was nothing anywhere to say why — not a wrong template
+       * name, not a bad number, nothing.
+       *
+       * sendWhatsAppTemplate throws only when MSG91 answers with an
+       * error, so nothing reached his phone and putting the row back
+       * cannot double-send. The quarter-hourly sweep then tries again
+       * until it works or the stale window retires it. The one case
+       * still stamped-but-unsent is the process dying mid-send, which
+       * is what stamping first is there to protect against.
+       */
+      out.failed++;
+      if (out.errors.length < 5) {
+        out.errors.push(`${r.title}: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+      }
+      await admin
+        .from(r.kind === "page" ? "notes" : "note_reminders")
+        .update({ remind_at: r.at, reminded_at: null })
+        .eq("id", r.rowId);
+      if (again) out.repeated--;
+      console.error("[notes-reminders] send failed", e);
     }
   }
 
+  await recordRun(admin, out);
   return out;
+}
+
+/**
+ * Leave a note of what the last sweep did, in app_settings.
+ *
+ * A cron that runs every quarter of an hour and reports to nobody is
+ * a cron you cannot debug. The counts and the first few refusals go
+ * into one row so the question "did it even run?" has an answer that
+ * does not need the hosting dashboard. It holds no notebook text —
+ * only titles inside an error string, and only for the owner's eyes.
+ */
+async function recordRun(admin: Admin, out: ReminderRun): Promise<void> {
+  try {
+    await admin.from("app_settings").upsert({
+      key: "notes_reminder_last_run",
+      value: { ...out, at: new Date().toISOString() },
+      updated_at: new Date().toISOString(),
+    });
+  } catch {
+    /* the trail is a convenience; it must never break the sweep */
+  }
 }
 
 /**
