@@ -127,17 +127,23 @@ export function LandDetailClient({
       <div className="ld-two">
         <div>
           <div className="ld-panel">
-            <div className="ld-panel-h">On paper</div>
+            <div className="ld-panel-h">Where it is</div>
             <dl className="ld-rows">
-              <Row k="Khasra / Khata" v={land.khasra_no} />
-              <Row k="Area" v={area} />
               <Row k="Village" v={land.village} />
               <Row k="Tehsil" v={land.tehsil} />
               <Row k="District" v={land.district} />
               <Row k="State" v={land.state} />
-              <Row k="In whose name" v={land.owner_name} blank="the company" />
-              <Row k="Registry no." v={land.registry_no} />
-              <Row k="Registry date" v={fmtDay(land.registry_date)} />
+
+              {/* The register used to ask for these and does not any
+               *  more — a name and an address is the whole of it now.
+               *  A row that was filled in back then still shows; a new
+               *  one never prints a line of dashes for a question it
+               *  no longer puts. */}
+              {land.khasra_no && <Row k="Khasra / Khata" v={land.khasra_no} />}
+              {area && <Row k="Area" v={area} />}
+              {land.owner_name && <Row k="In whose name" v={land.owner_name} />}
+              {land.registry_no && <Row k="Registry no." v={land.registry_no} />}
+              {land.registry_date && <Row k="Registry date" v={fmtDay(land.registry_date)} />}
             </dl>
           </div>
 
@@ -176,11 +182,11 @@ export function LandDetailClient({
   );
 }
 
-function Row({ k, v, blank }: { k: string; v: string | null; blank?: string }) {
+function Row({ k, v }: { k: string; v: string | null }) {
   return (
     <div className="ld-row">
       <dt>{k}</dt>
-      <dd className={v ? "" : "ld-blank"}>{v || blank || "—"}</dd>
+      <dd className={v ? "" : "ld-blank"}>{v || "—"}</dd>
     </div>
   );
 }

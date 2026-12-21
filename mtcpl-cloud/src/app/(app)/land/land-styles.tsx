@@ -329,7 +329,6 @@ export function LandStyles() {
   font: inherit; font-size: 16px;
 }
 .ld-f textarea { min-height: 72px; resize: vertical; }
-.ld-pair { display: grid; grid-template-columns: 1fr 110px; gap: 7px; }
 
 .ld-sheet-foot {
   display: flex; gap: 9px; align-items: center;

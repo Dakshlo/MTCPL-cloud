@@ -18,12 +18,6 @@ type Err = { ok: false; error: string };
 
 const txt = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
 const orNull = (v: string) => (v ? v : null);
-const numOrNull = (v: string) => {
-  if (!v) return null;
-  const n = Number(v);
-  return Number.isFinite(n) ? n : null;
-};
-
 /** Today in India, as a date string. The server runs in UTC, and a
  *  paper handed over at 9pm must not be filed under yesterday. */
 function todayIst(): string {
@@ -46,18 +40,17 @@ export async function saveLandAction(formData: FormData): Promise<Ok<{ id: strin
   const name = txt(formData, "name").slice(0, 200);
   if (!name) return { ok: false, error: "Give it a name — what you call it on site." };
 
+  // Khasra, area, owner and the registry are NOT in here. The form
+  // stopped asking for them — a name and an address is the whole of
+  // the register now. They are left out of the patch rather than read
+  // as blanks, so saving a rename cannot wipe what an older row still
+  // holds in those columns.
   const patch = {
     name,
-    khasra_no: orNull(txt(formData, "khasra_no").slice(0, 120)),
     village: orNull(txt(formData, "village").slice(0, 120)),
     tehsil: orNull(txt(formData, "tehsil").slice(0, 120)),
     district: orNull(txt(formData, "district").slice(0, 120)),
     state: orNull(txt(formData, "state").slice(0, 120)),
-    area_value: numOrNull(txt(formData, "area_value")),
-    area_unit: orNull(txt(formData, "area_unit").slice(0, 20)),
-    owner_name: orNull(txt(formData, "owner_name").slice(0, 200)),
-    registry_no: orNull(txt(formData, "registry_no").slice(0, 120)),
-    registry_date: orNull(txt(formData, "registry_date")),
     notes: orNull(txt(formData, "notes").slice(0, 4000)),
     updated_by: profile.id,
     updated_at: new Date().toISOString(),

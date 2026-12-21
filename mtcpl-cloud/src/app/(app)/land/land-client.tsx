@@ -19,7 +19,7 @@
 
 import { useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { AREA_UNITS, type Custody } from "@/lib/land-access";
+import { type Custody } from "@/lib/land-access";
 import { saveLandAction } from "./actions";
 import {
   ancestorsOf, buildPlaceTree, crumbsOf, isUnder, type PlaceNode,
@@ -75,8 +75,10 @@ export function LandClient({ land }: { land: Land[] }) {
     return inPlace.filter((l) => {
       if (filter !== "all" && l.custody !== filter) return false;
       if (!needle) return true;
-      // Name, khasra and village — the three things anybody would
-      // type. Bank too, so "HDFC" finds everything they are holding.
+      // Name and the place — what anybody would actually type. Bank
+      // too, so "HDFC" finds everything they are holding. Khasra is
+      // no longer asked for, but older rows still carry one and a
+      // search that could not find it would be worse than useless.
       return [l.name, l.khasra_no, l.village, l.tehsil, l.district, l.bank_name, l.pledged_for]
         .some((v) => (v ?? "").toLowerCase().includes(needle));
     });
@@ -173,7 +175,7 @@ export function LandClient({ land }: { land: Land[] }) {
         <Pill kind="bank" on={filter === "bank"} n={counts.bank} onClick={() => setFilter("bank")} label="With bank" />
         <input
           className="ld-search"
-          placeholder="Search name, khasra, village, bank…"
+          placeholder="Search a name, a village, a bank…"
           value={q}
           onChange={(e) => setQ(e.target.value)}
           aria-label="Search the land register"
@@ -348,8 +350,8 @@ export function LandForm({
         <h3>{land ? "Edit this land" : "Add land"}</h3>
         <p className="ld-lead">
           {land
-            ? "Everything but where the papers are — that moves from the custody strip, so it leaves a record."
-            : "It starts in our hands. Move it to a bank from its own page once it is in."}
+            ? "The name and where it is. The papers move from the custody strip, so that leaves a record."
+            : "A name and where it is — the papers themselves go on the next page. It starts in our hands."}
         </p>
 
         <form onSubmit={submit} autoComplete="off">
@@ -360,34 +362,12 @@ export function LandForm({
                      placeholder="Kharkhoda 12 bigha" />
             </F>
 
-            <F label="Khasra / Khata no.">
-              <input name="khasra_no" {...noFill("khasra_no")} defaultValue={land?.khasra_no ?? ""} />
-            </F>
-            <F label="Area">
-              <div className="ld-pair">
-                <input name="area_value" {...noFill("area_value")} type="number" step="any" min="0"
-                       defaultValue={land?.area_value ?? ""} placeholder="12" />
-                <select name="area_unit" {...noFill("area_unit")} defaultValue={land?.area_unit ?? "bigha"}>
-                  {AREA_UNITS.map((u) => <option key={u} value={u}>{u}</option>)}
-                </select>
-              </div>
-            </F>
-
             <F label="Village"><input name="village" {...noFill("village")} defaultValue={land?.village ?? ""} /></F>
             <F label="Tehsil"><input name="tehsil" {...noFill("tehsil")} defaultValue={land?.tehsil ?? ""} /></F>
             <F label="District"><input name="district" {...noFill("district")} defaultValue={land?.district ?? ""} /></F>
             <F label="State"><input name="state" {...noFill("state")} defaultValue={land?.state ?? ""} /></F>
 
-            <F wide label="In whose name" hint="leave it blank if it is the company's">
-              <input name="owner_name" {...noFill("owner_name")} defaultValue={land?.owner_name ?? ""} />
-            </F>
-
-            <F label="Registry no."><input name="registry_no" {...noFill("registry_no")} defaultValue={land?.registry_no ?? ""} /></F>
-            <F label="Registry date">
-              <input name="registry_date" {...noFill("registry_date")} type="date" defaultValue={land?.registry_date?.slice(0, 10) ?? ""} />
-            </F>
-
-            <F wide label="Notes">
+            <F wide label="Notes" hint="only if there is something to say">
               <textarea name="notes" {...noFill("notes")} defaultValue={land?.notes ?? ""}
                         placeholder="Boundaries, disputes, who to ask…" />
             </F>

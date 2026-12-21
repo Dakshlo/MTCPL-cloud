@@ -38,11 +38,6 @@ export const CUSTODY_LABELS: Record<Custody, string> = {
   bank: "With bank",
 };
 
-/** Units people here actually say. Bigha first — it is what the
- *  Haryana / Rajasthan papers are written in. */
-export const AREA_UNITS = ["bigha", "acre", "hectare", "sq yard", "sq ft"] as const;
-export type AreaUnit = (typeof AREA_UNITS)[number];
-
 export const DOC_TYPES = [
   "Registry",
   "Patta",
