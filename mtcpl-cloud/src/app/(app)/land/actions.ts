@@ -10,6 +10,7 @@ import { revalidatePath } from "next/cache";
 import { requireAuth } from "@/lib/auth";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { LAND_ROLES, type Custody } from "@/lib/land-access";
+import { checkLandPassword, closeLandLock, openLandLock } from "@/lib/land-lock";
 
 const BUCKET = "land-docs";
 
@@ -255,5 +256,37 @@ export async function archiveLandAction(formData: FormData): Promise<Ok<object> 
   if (error) return { ok: false, error: error.message };
 
   revalidatePath("/land");
+  return { ok: true };
+}
+
+/* ── The password on the scans ────────────────────────────────── */
+
+/**
+ * Open the papers.
+ *
+ * Nothing here returns a link: a right password sets the cookie and
+ * the PAGE then re-renders with signed URLs it mints server-side.
+ * That keeps one gate instead of two, and means a wrong guess leaves
+ * the browser holding exactly what it held before — names, no files.
+ *
+ * The ~100ms scrypt costs a guesser the same as it costs him, which
+ * is the whole of the rate limiting.
+ */
+export async function unlockLandDocsAction(formData: FormData): Promise<Ok<object> | Err> {
+  const { profile } = await requireAuth(LAND_ROLES);
+  const password = String(formData.get("password") ?? "");
+  if (!password) return { ok: false, error: "Type the password." };
+
+  if (!(await checkLandPassword(password))) {
+    return { ok: false, error: "That is not the password." };
+  }
+  await openLandLock(profile.id);
+  return { ok: true };
+}
+
+/** Shut it again, without waiting for the clock or the browser. */
+export async function lockLandDocsAction(): Promise<Ok<object>> {
+  await requireAuth(LAND_ROLES);
+  await closeLandLock();
   return { ok: true };
 }

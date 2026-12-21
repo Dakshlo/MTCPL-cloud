@@ -14,8 +14,8 @@ import { useRouter } from "next/navigation";
 import { createBrowserSupabaseClient } from "@/lib/supabase/client";
 import { DOC_TYPES, type Custody } from "@/lib/land-access";
 import {
-  archiveLandAction, deleteLandDocAction, moveCustodyAction,
-  prepareLandUploadAction, saveLandDocsAction,
+  archiveLandAction, deleteLandDocAction, lockLandDocsAction, moveCustodyAction,
+  prepareLandUploadAction, saveLandDocsAction, unlockLandDocsAction,
 } from "../actions";
 import { LandForm } from "../land-client";
 import { areaLine, whereLine, type CustodyMove, type Land, type LandDoc } from "../_types";
@@ -57,11 +57,12 @@ function sinceLabel(d: string | null): string | null {
 }
 
 export function LandDetailClient({
-  land, docs, moves,
+  land, docs, moves, unlocked,
 }: {
   land: Land;
   docs: LandDoc[];
   moves: CustodyMove[];
+  unlocked: boolean;
 }) {
   const router = useRouter();
   const [editing, setEditing] = useState(false);
@@ -160,7 +161,7 @@ export function LandDetailClient({
           </div>
         </div>
 
-        <Papers land={land} docs={docs} />
+        <Papers land={land} docs={docs} unlocked={unlocked} />
       </div>
 
       {editing && (
@@ -229,7 +230,7 @@ function History({ moves }: { moves: CustodyMove[] }) {
   );
 }
 
-function Papers({ land, docs }: { land: Land; docs: LandDoc[] }) {
+function Papers({ land, docs, unlocked }: { land: Land; docs: LandDoc[]; unlocked: boolean }) {
   const router = useRouter();
   const [docType, setDocType] = useState<string>(DOC_TYPES[0]);
   const [busy, setBusy] = useState(false);
@@ -281,9 +282,30 @@ function Papers({ land, docs }: { land: Land; docs: LandDoc[] }) {
     });
   };
 
+  // Shut. The rows reached us named and linkless — see land-lock —
+  // so there is nothing here to hide, only a door to knock on.
+  if (!unlocked) {
+    return (
+      <div className="ld-panel">
+        <div className="ld-panel-h">Papers {land.doc_count ? `· ${land.doc_count}` : ""}</div>
+        <LockGate count={land.doc_count} />
+      </div>
+    );
+  }
+
   return (
     <div className="ld-panel">
-      <div className="ld-panel-h">Papers {docs.length ? `· ${docs.length}` : ""}</div>
+      <div className="ld-panel-h">
+        <span>Papers {docs.length ? `· ${docs.length}` : ""}</span>
+        <button
+          type="button"
+          className="ld-lock-shut"
+          title="Shut the papers again"
+          onClick={() => void lockLandDocsAction().then(() => router.refresh())}
+        >
+          🔓 Lock
+        </button>
+      </div>
 
       {/* Its own row. Crammed in beside the heading, the button wrapped
           to three lines on a narrow panel. */}
@@ -436,5 +458,63 @@ function F({
       </label>
       {children}
     </div>
+  );
+}
+
+/**
+ * The door on the papers.
+ *
+ * Shown in place of the gallery, never over it — while this is up the
+ * browser has never been sent a link to a scan, so there is no file
+ * behind the screen to reach around it for.
+ */
+function LockGate({ count }: { count: number }) {
+  const router = useRouter();
+  const [pw, setPw] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  const [pending, start] = useTransition();
+
+  const open = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setErr(null);
+    const fd = new FormData();
+    fd.set("password", pw);
+    start(async () => {
+      const r = await unlockLandDocsAction(fd);
+      if (!r.ok) { setErr(r.error); setPw(""); return; }
+      // The page re-renders with signed links; nothing came back here.
+      router.refresh();
+    });
+  };
+
+  return (
+    <form className="ld-gate" onSubmit={open} autoComplete="off">
+      <div className="ld-gate-lock" aria-hidden>🔒</div>
+      <div className="ld-gate-h">
+        {count === 0
+          ? "The scans are locked"
+          : count === 1 ? "1 scan, locked" : `${count} scans, locked`}
+      </div>
+      <div className="ld-gate-sub">
+        The papers open with the password. Everything else on this page
+        stays as it is.
+      </div>
+      <input
+        type="password"
+        className="ld-gate-in"
+        value={pw}
+        onChange={(e) => setPw(e.target.value)}
+        placeholder="Password"
+        aria-label="Password for the land scans"
+        autoFocus
+        autoComplete="off"
+        data-1p-ignore
+        data-lpignore="true"
+      />
+      <button type="submit" className="ld-btn ld-btn--go" disabled={pending || !pw}>
+        {pending ? "Opening…" : "Open the papers"}
+      </button>
+      {err && <div className="ld-err" style={{ marginTop: 10 }}>{err}</div>}
+    </form>
   );
 }

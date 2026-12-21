@@ -213,6 +213,33 @@ export function LandStyles() {
 }
 .ld-panel-h button { margin-left: auto; }
 
+/* ── The door on the papers ──────────────────────────────────── */
+
+.ld-lock-shut {
+  margin-left: auto; border: 1px solid var(--border); background: transparent;
+  border-radius: 999px; padding: 3px 10px; cursor: pointer;
+  font: inherit; font-size: 10px; letter-spacing: 0.07em; color: var(--muted);
+}
+.ld-lock-shut:hover { background: var(--bg); color: var(--text); }
+
+.ld-gate {
+  display: grid; justify-items: center; gap: 9px;
+  padding: 34px 20px 30px; text-align: center;
+}
+.ld-gate-lock { font-size: 30px; line-height: 1; opacity: 0.85; }
+.ld-gate-h { font-size: 15px; font-weight: 750; color: var(--text); }
+.ld-gate-sub {
+  font-size: 12px; line-height: 1.55; color: var(--muted); max-width: 290px;
+}
+.ld-gate-in {
+  width: 100%; max-width: 230px; margin-top: 3px;
+  padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--bg); color: var(--text);
+  /* 16px or iOS zooms the whole page the moment it gets focus. */
+  font: inherit; font-size: 16px; text-align: center; letter-spacing: 0.22em;
+}
+.ld-gate-in:focus { outline: 2px solid var(--hand); outline-offset: 1px; }
+
 .ld-rows { display: grid; gap: 1px; background: var(--border); border-radius: 9px; overflow: hidden; }
 .ld-row {
   display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 10px;

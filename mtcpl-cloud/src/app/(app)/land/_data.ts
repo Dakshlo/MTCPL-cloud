@@ -48,8 +48,21 @@ export async function loadLand(): Promise<Land[]> {
   }));
 }
 
-/** One piece of land with its papers and its custody history. */
-export async function loadOneLand(id: string): Promise<{
+/**
+ * One piece of land with its papers and its custody history.
+ *
+ * `signUrls` is the lock. False and the papers do not come back at
+ * all — no signed link, and no row either. Only the count survives,
+ * which is what the locked panel knocks on.
+ *
+ * The names are withheld along with the files on purpose. A scan
+ * called "mortgage deed HDFC.pdf" has already said the thing before
+ * anybody opens it, and a lock that leaves the titles in the page
+ * source is a lock on the pictures only. See lib/land-lock: the gate
+ * has to sit here, on the server, or it is just hiding what already
+ * left.
+ */
+export async function loadOneLand(id: string, signUrls = true): Promise<{
   land: Land;
   docs: LandDoc[];
   moves: CustodyMove[];
@@ -85,7 +98,7 @@ export async function loadOneLand(id: string): Promise<{
   // Signed links, all in one call — the bucket is private, and a land
   // registry is not something to leave on a public URL.
   const signed = new Map<string, string>();
-  if (rawDocs.length) {
+  if (rawDocs.length && signUrls) {
     const { data } = await admin.storage
       .from(BUCKET)
       .createSignedUrls(rawDocs.map((d) => d.path), SIGNED_FOR);
@@ -96,7 +109,7 @@ export async function loadOneLand(id: string): Promise<{
 
   const one = (p: DocRow["profiles"]) => (Array.isArray(p) ? p[0] : p)?.full_name ?? null;
 
-  const docs: LandDoc[] = rawDocs.map((d) => ({
+  const docs: LandDoc[] = !signUrls ? [] : rawDocs.map((d) => ({
     id: d.id,
     name: d.name,
     path: d.path,
@@ -124,7 +137,9 @@ export async function loadOneLand(id: string): Promise<{
   const land: Land = {
     ...(row as Row),
     custody: ((row as Row).custody === "bank" ? "bank" : "hand") as Custody,
-    doc_count: docs.length,
+    // From the raw rows, not from `docs` — locked, that list is empty
+    // and the panel still has to say how many are behind the door.
+    doc_count: rawDocs.length,
   };
 
   return { land, docs, moves };
