@@ -37,7 +37,117 @@ export type Block = {
   hasTime?: boolean;
   /** remind only — does it come back? See "Repeating" below. */
   repeat?: Repeat;
+  /**
+   * How far in this line sits. 0 (the default) is the left margin.
+   *
+   * Daksh, Dec 2026: "when I'm writing something in number tags eg 1
+   * then 2 then 3 then 4, my dad wants a sub line inside 3 which may
+   * use roman numbers or something."
+   *
+   * A FLAT number, not a nested structure. A tree of blocks is the
+   * correct model and it is also three days of drag-and-drop, range
+   * selection and merge rules; a depth per line gives the same thing
+   * on screen, survives a jsonb round trip unchanged, and cannot
+   * produce an orphan whose parent was deleted. Word processors have
+   * done lists this way for thirty years.
+   */
+  indent?: number;
 };
+
+/** As deep as a line may go. Four levels is more than a notebook
+ *  needs, and the marker alphabets run out after three anyway. */
+export const MAX_INDENT = 3;
+
+/** The depth of a line, pinned to what the renderer can draw. */
+export function indentOf(b: Pick<Block, "indent">): number {
+  const d = Math.floor(Number(b.indent ?? 0));
+  return Number.isFinite(d) ? Math.min(Math.max(d, 0), MAX_INDENT) : 0;
+}
+
+/** Lines that may be pushed in. A heading or a divider at depth 2
+ *  would be a heading that is not a heading. */
+export function canIndent(t: BlockType): boolean {
+  return t === "p" || t === "bullet" || t === "number" || t === "todo";
+}
+
+/* ── What the marker says at each depth ───────────────────────────
+ *
+ * 1. then i. then a., the way an agenda or a contract numbers itself,
+ * so a sub-line reads as a sub-line without anyone being told.
+ * Bullets change shape for the same reason.
+ */
+
+/**
+ * ○ rather than the ◦ that reads as the "right" sub-bullet: side by
+ * side at this size ◦ and ▪ both drew as the same small dot as •, so
+ * the shape change was doing nothing and only the indent carried the
+ * level. Checked by zooming into a rendered three-level list. The
+ * glyphs are sized per depth in notes-styles.
+ */
+const BULLETS = ["•", "○", "▪", "‣"] as const;
+
+/** Bullet glyph for a depth. */
+export function bulletAt(depth: number): string {
+  return BULLETS[Math.min(Math.max(depth, 0), BULLETS.length - 1)];
+}
+
+const ROMAN: Array<[number, string]> = [
+  [1000, "m"], [900, "cm"], [500, "d"], [400, "cd"], [100, "c"], [90, "xc"],
+  [50, "l"], [40, "xl"], [10, "x"], [9, "ix"], [5, "v"], [4, "iv"], [1, "i"],
+];
+
+/** 1 → i, 4 → iv, 14 → xiv. Lower case: it is a sub-line, not a king. */
+export function roman(n: number): string {
+  let left = Math.max(1, Math.floor(n));
+  let out = "";
+  for (const [v, sym] of ROMAN) {
+    while (left >= v) { out += sym; left -= v; }
+  }
+  return out;
+}
+
+/** 1 → a, 26 → z, 27 → aa. */
+export function letter(n: number): string {
+  let left = Math.max(1, Math.floor(n));
+  let out = "";
+  while (left > 0) {
+    const r = (left - 1) % 26;
+    out = String.fromCharCode(97 + r) + out;
+    left = Math.floor((left - 1) / 26);
+  }
+  return out;
+}
+
+/** What a numbered line shows, given its place in its own run. */
+export function numberLabel(n: number, depth: number): string {
+  if (depth <= 0) return `${n}.`;
+  if (depth === 1) return `${roman(n)}.`;
+  if (depth === 2) return `${letter(n)}.`;
+  return `${n})`;
+}
+
+/**
+ * Which number a line carries.
+ *
+ * A run restarts at a parent, so the i/ii/iii under item 3 starts at
+ * i again under item 4. Walking backwards: lines deeper than this one
+ * belong to a sub-run and are skipped; a line shallower than this one
+ * is the parent and ends the run; anything that is not a numbered
+ * line ends it too, so a paragraph between two lists starts the
+ * second at 1.
+ */
+export function numberAt(blocks: Block[], i: number): number {
+  const d = indentOf(blocks[i]);
+  let n = 1;
+  for (let k = i - 1; k >= 0; k--) {
+    const b = blocks[k];
+    if (b.type !== "number") break;
+    const dk = indentOf(b);
+    if (dk < d) break;
+    if (dk === d) n++;
+  }
+  return n;
+}
 
 export type NoteRow = {
   id: string;
@@ -52,15 +162,6 @@ export type NoteRow = {
   due_has_time: boolean;
   /** 'none', or how often it comes back. */
   due_repeat: Repeat;
-  /** This note carries a password of its own (mig 246). */
-  has_lock: boolean;
-  /**
-   * ...and it has not been opened in this browser session, so the
-   * browser has its NAME and nothing else: no body, and none of the
-   * pages inside it are in this array at all. Clicking it asks for
-   * the password. Worked out on the server; see lib/notes-lock.
-   */
-  sealed: boolean;
 };
 
 /** A note with its body — only ever the one being edited. */
@@ -69,7 +170,7 @@ export type NoteFull = NoteRow & { body: Block[] };
 export const UNTITLED = "Untitled";
 
 /**
- * Shortest password a notebook lock will take (mig 246).
+ * Shortest password the notepad lock will take (migs 246, 249).
  *
  * Lives here, not in lib/notes-lock, only because the dialog has to
  * word itself and notes-lock is server-only. Short on purpose: he is
@@ -81,8 +182,11 @@ export const MIN_LOCK_LENGTH = 4;
 
 /** A new empty block. Ids are only needed to key React rows and to
  *  track the caret, so they never leave the browser session. */
-export function newBlock(type: BlockType = "p", text = ""): Block {
-  return { id: Math.random().toString(36).slice(2, 10), type, text };
+export function newBlock(type: BlockType = "p", text = "", indent = 0): Block {
+  return {
+    id: Math.random().toString(36).slice(2, 10), type, text,
+    ...(indent > 0 ? { indent } : {}),
+  };
 }
 
 /**
@@ -104,6 +208,9 @@ export function parseBlocks(raw: unknown): Block[] {
       id: typeof r.id === "string" && r.id ? r.id : Math.random().toString(36).slice(2, 10),
       type,
       text: typeof r.text === "string" ? r.text : "",
+      ...(canIndent(type) && indentOf(r as Pick<Block, "indent">) > 0
+        ? { indent: indentOf(r as Pick<Block, "indent">) }
+        : {}),
       ...(type === "todo" ? { checked: r.checked === true } : {}),
       /**
        * A reminder line's clock has to come back too.
@@ -182,57 +289,6 @@ export function subtreeIds(notes: NoteRow[], rootId: string): Set<string> {
   return out;
 }
 
-/* ── Locks: working out what may be shipped (mig 246) ─────────────
- *
- * Pure tree maths, kept HERE rather than in lib/notes-lock so the
- * reminder sweep can use the same rule without pulling in the cookie
- * jar — a cron has no session to read one from. The crypto and the
- * jar stay in notes-lock; this is only the shape of the thing.
- */
-
-export type LockRow = { id: string; parent_id: string | null; lock_hash?: string | null };
-
-/**
- * Split a person's notes into what they may see.
- *
- *   sealed — carries a lock that has not been opened. Its NAME still
- *            goes to the browser (there has to be a door to knock on);
- *            its body never does.
- *   hidden — lives inside a sealed note. Does not go to the browser at
- *            all, not even its title.
- *
- * Walked from the roots rather than computed per row, so a lock three
- * levels up still seals a page whose own parent is wide open.
- */
-export function lockView(
-  rows: LockRow[],
-  unlocked: Set<string>,
-): { sealed: Set<string>; hidden: Set<string> } {
-  const sealed = new Set<string>();
-  const hidden = new Set<string>();
-  const kids = new Map<string | null, LockRow[]>();
-  const known = new Set(rows.map((r) => r.id));
-  for (const r of rows) {
-    // A row whose parent is not in the set is treated as a root, not
-    // dropped — an unreachable note would be a note he cannot get back.
-    const p = r.parent_id && known.has(r.parent_id) ? r.parent_id : null;
-    const list = kids.get(p);
-    if (list) list.push(r); else kids.set(p, [r]);
-  }
-
-  const walk = (parent: string | null, behindShut: boolean, depth: number) => {
-    if (depth > 200) return;                      // malformed data, not a crash
-    for (const r of kids.get(parent) ?? []) {
-      const shut = !!r.lock_hash && !unlocked.has(r.id);
-      if (behindShut) hidden.add(r.id);
-      else if (shut) sealed.add(r.id);
-      walk(r.id, behindShut || shut, depth + 1);
-    }
-  };
-  walk(null, false, 0);
-
-  return { sealed, hidden };
-}
 
 
 /* ── How the page looks ───────────────────────────────────────────

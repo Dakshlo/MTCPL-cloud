@@ -28,9 +28,9 @@
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { sendWhatsAppTemplate, normalizeIndianMobile } from "@/lib/wa-send";
 import {
-  REPEAT_LABELS, UNTITLED, firstLine, lockView, nextOccurrence, parseBlocks,
+  REPEAT_LABELS, UNTITLED, firstLine, nextOccurrence, parseBlocks,
   parseRepeat, whenLabel,
-  type LockRow, type Repeat,
+  type Repeat,
 } from "@/lib/notes";
 
 type Admin = ReturnType<typeof createAdminSupabaseClient>;
@@ -309,24 +309,31 @@ async function recordRun(admin: Admin, out: ReminderRun): Promise<void> {
 }
 
 /**
- * Blank the body of anything that sits behind a password (mig 246).
+ * Blank the body of anything belonging to a locked notepad (mig 249).
  *
- * Only the notes belonging to people who actually have something due
- * are read — four rows on a normal morning, not the whole table.
+ * A reminder on a locked page would print the line he wrote onto his
+ * phone's lock screen — the same glance over the shoulder the
+ * password exists to stop. So the ping still goes, with the page's
+ * name and the time, and the words stay behind the door.
+ *
+ * Under migration 246 this had to walk the tree, because a lock could
+ * sit at any depth. Now it is one question per person: does this
+ * notepad have a password at all. The cron has no browser session, so
+ * a locked notepad is always shut from here — which is the right way
+ * round for something that sends text to a phone.
  */
 async function withholdLocked(admin: Admin, due: Pending[]): Promise<void> {
   const owners = [...new Set(due.map((r) => r.ownerId))];
   if (!owners.length) return;
 
-  const { data } = await admin.from("notes")
-    .select("id, parent_id, lock_hash")
+  const { data } = await admin.from("note_locks")
+    .select("owner_id")
     .in("owner_id", owners);
-  const rows = (data ?? []) as LockRow[];
-  if (!rows.some((r) => r.lock_hash)) return;        // nobody locks anything
+  const locked = new Set((data ?? []).map((r) => (r as { owner_id: string }).owner_id));
+  if (!locked.size) return;                          // nobody locks anything
 
-  const { sealed, hidden } = lockView(rows, new Set());
   for (const r of due) {
-    if (sealed.has(r.noteId) || hidden.has(r.noteId)) {
+    if (locked.has(r.ownerId)) {
       r.body = "(locked — open your notepad to read it)";
     }
   }

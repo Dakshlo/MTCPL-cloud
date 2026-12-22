@@ -137,6 +137,11 @@ export function NotesStyles() {
   display: flex; align-items: center; gap: 7px;
   min-height: 26px; margin-bottom: 20px;
 }
+/* The welcome screen's bar: the ⋯ and nothing else. Padded to the
+   same place the page's one sits, so the button does not jump when a
+   page opens. */
+.nb-bar--bare { padding: 18px 24px 0; margin-bottom: 0; }
+.nb-bar-gap { flex: 1 1 auto; }
 .nb-crumbs { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; margin-right: 8px; }
 .nb-crumb {
   border: none; background: none; cursor: pointer; padding: 2px 4px;
@@ -231,7 +236,18 @@ export function NotesStyles() {
   flex: 0 0 auto; width: 18px; text-align: center; padding-top: 3px;
   color: var(--muted); font-size: 0.94em; line-height: 1.68; user-select: none;
 }
-.nb-marker--num { font-size: 0.84em; font-weight: 700; font-variant-numeric: tabular-nums; }
+/* Each depth's bullet is a different glyph at a different natural
+   size, so they need sizing individually or ○ swamps • and ▪ vanishes. */
+.nb-row--bullet[data-indent="1"] .nb-marker { font-size: 0.66em; }
+.nb-row--bullet[data-indent="2"] .nb-marker { font-size: 0.74em; }
+.nb-row--bullet[data-indent="3"] .nb-marker { font-size: 0.86em; }
+/* A numbered marker grows: the fixed 18px of .nb-marker fits "3." and
+   not "viii.", which overlapped the words beside it. Right-aligned so
+   the dots line up down the list however wide the numerals get. */
+.nb-marker--num {
+  font-size: 0.84em; font-weight: 700; font-variant-numeric: tabular-nums;
+  width: auto; min-width: 18px; text-align: right;
+}
 
 .nb-check {
   flex: 0 0 auto; width: 17px; height: 17px; margin-top: 6px;
@@ -641,13 +657,12 @@ export function NotesStyles() {
   .nb-search input { font-size: 16px; }
 }
 
-/* ── Locks (mig 246) ───────────────────────────────────────────── */
+/* ── The lock (mig 249) ────────────────────────────────────────── */
 
-/* A sealed row reads as shut: the name greys back and the lock sits
-   where its icon would, so the list says which ones are his private
-   ones without anybody having to click to find out. */
-.nb-item-face--sealed .nb-item-name { color: var(--muted); font-style: italic; }
-.nb-item-open { font-size: 10px; opacity: 0.6; flex: 0 0 auto; margin-left: 2px; }
+/* Nothing here marks a ROW any more. Under mig 246 a locked notebook
+   greyed back in the list with a padlock where its icon would be;
+   with one door at the front there is no such row to draw, because a
+   browser reading this stylesheet has already come through it. */
 
 .nb-lockall {
   margin: 0 12px 10px; padding: 7px 10px; border-radius: 9px;
@@ -660,13 +675,6 @@ export function NotesStyles() {
 }
 .nb-lockall:disabled { opacity: 0.5; cursor: default; }
 
-.nb-locked {
-  flex: 0 0 auto; border: 1px solid color-mix(in srgb, var(--gold) 45%, var(--border));
-  background: color-mix(in srgb, var(--gold) 12%, transparent);
-  color: var(--text); border-radius: 999px; padding: 4px 9px;
-  font: inherit; font-size: 11px; font-weight: 700; cursor: pointer; white-space: nowrap;
-}
-.nb-locked:hover { background: color-mix(in srgb, var(--gold) 22%, transparent); }
 
 /* The menu's own rows. Two lines, because "remove the password" needs
    to say what that leaves behind and a tooltip is not a place to put
@@ -681,38 +689,20 @@ export function NotesStyles() {
   display: block; margin-top: 2px; font-size: 10.5px; line-height: 1.45; color: var(--muted);
 }
 
-/* ── The door ──────────────────────────────────────────────────── */
-
-.nb-gate {
-  max-width: 420px; margin: 0 auto; padding: 12vh 24px 0; text-align: center;
-}
-.nb-gate-ico { font-size: 46px; line-height: 1; margin-bottom: 14px; }
-.nb-gate h1 {
-  font-size: 23px; font-weight: 800; letter-spacing: -0.4px; margin: 0 0 8px;
-  overflow-wrap: anywhere;
-}
-.nb-gate p { font-size: 13.5px; line-height: 1.7; color: var(--muted); margin: 0 0 18px; }
-.nb-gate-form { display: flex; flex-direction: column; gap: 10px; }
-.nb-gate-form input,
+/* The dialog's inputs. The door's own are in notes-gate.tsx, which
+   ships without this stylesheet. */
 .nb-modal input {
   width: 100%; padding: 11px 13px; border-radius: 10px;
   border: 1px solid var(--border); background: var(--surface); color: var(--text);
-  /* 16px, or iOS zooms the page in on focus and will not zoom back —
-     and a password box is the worst place in the app for that, since
-     there is nothing else on screen to pan back to. */
+  /* 16px, or iOS zooms the page in on focus and will not zoom back. */
   font: inherit; font-size: 16px; letter-spacing: 0.08em;
 }
-.nb-gate-form input:focus,
 .nb-modal input:focus {
   outline: none; border-color: color-mix(in srgb, var(--gold) 65%, var(--border));
 }
-.nb-gate-no, .nb-modal-no {
+.nb-modal-no {
   margin: 12px 0 0; font-size: 12.5px; font-weight: 700;
   color: var(--danger, #c0392b);
-}
-.nb-gate-back {
-  margin-top: 18px; border: none; background: none; cursor: pointer;
-  font: inherit; font-size: 12px; color: var(--muted); text-decoration: underline;
 }
 
 /* ── Setting and removing one ──────────────────────────────────── */

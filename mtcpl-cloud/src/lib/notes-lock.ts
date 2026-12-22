@@ -1,5 +1,5 @@
 /**
- * A password on a notebook (mig 246).
+ * ONE password on the whole Notepad (mig 249, replacing 246).
  *
  * SERVER ONLY — it reads the service key and the cookie jar. Nothing
  * in here may be imported from a "use client" module.
@@ -8,31 +8,36 @@
  *
  * A door, not a safe. The writing stays in plain jsonb; the password
  * decides whether the application will hand it to a browser. Somebody
- * with database access can still read a locked page, and the dialog
- * says so rather than implying a secrecy this does not provide.
+ * with database access can still read a locked notebook, and the
+ * dialog says so rather than implying a secrecy this does not give.
  *
  * That is a deliberate trade. Encrypting the body under a key derived
  * from the password would be the stronger thing, and it is also the
- * thing that destroys a notebook the first time he cannot remember a
- * word he typed once. A door he can be let back through beats a safe
- * nobody can open.
+ * thing that destroys eight notebooks the first time he cannot
+ * remember a word he typed once in December. A door he can be let
+ * back through beats a safe nobody can open.
  *
  * ── The rule ──────────────────────────────────────────────────────
  *
- * A lock covers the notebook AND everything inside it. Locks nest: a
- * page is readable only when EVERY locked note on its chain up to the
- * root — itself included — has been opened in this browser session.
+ * One door, at the front. A person either has a notepad password or
+ * does not. Until it is given, NOTHING of the notepad leaves the
+ * server — not a page, not a title, not the shape of the tree. Give
+ * it once and everything is open until the browser closes or the
+ * window runs out.
  *
- * A locked notebook you have not opened is still listed, by name, so
- * there is a door to knock on. Everything inside it is not merely
- * hidden on screen: it never leaves the server. The tree that reaches
- * the browser has those rows cut out of it entirely, because a title
- * is already content — "Money to give Ramesh" leaks the thing.
+ * Migration 246 put a password on each notebook and let them nest.
+ * That suited somebody who wants most of a notebook open and one
+ * corner shut; it did not suit the person using this, who has eight
+ * notebooks and no wish to invent a different word for each. Moving
+ * the door to the front also made it stronger: there is no longer a
+ * locked notebook's name to ship so that he has something to knock
+ * on, because the knock now happens before any of it is read.
  */
 
 import { createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
-import { MIN_LOCK_LENGTH, lockView, type LockRow, type NoteRow } from "@/lib/notes";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { MIN_LOCK_LENGTH } from "@/lib/notes";
 
 /* ── The password ─────────────────────────────────────────────── */
 
@@ -40,9 +45,11 @@ const MAX_LOCK_LENGTH = 200;
 
 /** scrypt's work factor. 16384 is node's own default and lands around
  *  60–100ms on Vercel — slow enough that guessing over the network is
- *  hopeless, fast enough that opening a page does not feel like work.
- *  It is also the whole of the rate limiting: there is no attempt
- *  counter, because every guess costs the attacker that same wait. */
+ *  hopeless, fast enough that opening the notepad does not feel like
+ *  work. It is also the whole of the rate limiting: there is no
+ *  attempt counter, because every guess costs the attacker that same
+ *  wait, and a counter on a one-person notebook mostly locks the
+ *  owner out of his own writing after he mistypes it three times. */
 const SCRYPT_N = 16384;
 const KEY_LEN = 32;
 
@@ -76,7 +83,7 @@ export function checkPasswordShape(password: unknown): string | null {
   return null;
 }
 
-/* ── Which doors are open ─────────────────────────────────────── */
+/* ── Is the door open ─────────────────────────────────────────── */
 
 const COOKIE = "nb_lock";
 
@@ -86,12 +93,9 @@ const COOKIE = "nb_lock";
  * Long enough to cover a working session without asking again, short
  * enough that a laptop left open on a desk is shut by the evening.
  * The cookie is also a SESSION cookie on top of this, so closing the
- * browser locks everything regardless of the clock.
+ * browser locks the notepad regardless of the clock.
  */
 const WINDOW_MS = 4 * 60 * 60 * 1000;
-
-/** Keeps the header small; nobody has forty locked notebooks. */
-const MAX_OPEN = 40;
 
 /**
  * The signing key.
@@ -110,81 +114,89 @@ function signingKey(): Buffer {
 
 /** The owner's id is INSIDE the signature, so a cookie lifted from one
  *  account opens nothing in another. */
-function sign(ownerId: string, exp: number, ids: string[]): string {
+function sign(ownerId: string, exp: number): string {
   return createHmac("sha256", signingKey())
-    .update(`${ownerId}|${exp}|${ids.join("~")}`)
+    .update(`${ownerId}|${exp}|open`)
     .digest("hex")
     .slice(0, 32);
 }
 
-function parse(raw: string | undefined, ownerId: string): { ids: string[]; exp: number } | null {
-  if (!raw) return null;
-  const parts = raw.split(".");
-  if (parts.length !== 4 || parts[0] !== "v1") return null;
-  const exp = Number(parts[1]);
-  if (!Number.isFinite(exp) || exp <= Date.now()) return null;
-  const ids = parts[2] ? parts[2].split("~").filter(Boolean) : [];
-  if (sign(ownerId, exp, ids) !== parts[3]) return null;
-  return { ids, exp };
-}
-
-/** Doors this browser has opened, for this person, right now. */
-export async function readUnlocked(ownerId: string): Promise<Set<string>> {
+/**
+ * Has this browser given the password, for this person, right now?
+ *
+ * The cookie format is v2 — a v1 cookie from the per-notebook days
+ * carries a list of note ids and no longer parses, so anyone holding
+ * one is asked for the password again. That is the right way round:
+ * a stale cookie must fail shut.
+ */
+export async function isNotepadOpen(ownerId: string): Promise<boolean> {
   try {
     const jar = await cookies();
-    const got = parse(jar.get(COOKIE)?.value, ownerId);
-    return new Set(got?.ids ?? []);
+    const raw = jar.get(COOKIE)?.value;
+    if (!raw) return false;
+    const parts = raw.split(".");
+    if (parts.length !== 3 || parts[0] !== "v2") return false;
+    const exp = Number(parts[1]);
+    if (!Number.isFinite(exp) || exp <= Date.now()) return false;
+    return sign(ownerId, exp) === parts[2];
   } catch {
-    // A missing service key or an unreadable jar must mean "nothing is
-    // open", never "everything is".
-    return new Set();
+    // A missing service key or an unreadable jar must mean "shut",
+    // never "open".
+    return false;
   }
 }
 
-/** Write the set back. Called only from a server action. */
-export async function writeUnlocked(ownerId: string, ids: Iterable<string>): Promise<void> {
+/** Open or shut the door for this browser. Only from a server action. */
+export async function setNotepadOpen(ownerId: string, open: boolean): Promise<void> {
   const jar = await cookies();
-  const list = [...new Set(ids)].slice(-MAX_OPEN);
-  if (!list.length) {
+  if (!open) {
     jar.delete(COOKIE);
     return;
   }
   const exp = Date.now() + WINDOW_MS;
-  jar.set(COOKIE, `v1.${exp}.${list.join("~")}.${sign(ownerId, exp, list)}`, {
+  jar.set(COOKIE, `v2.${exp}.${sign(ownerId, exp)}`, {
     httpOnly: true,
     sameSite: "lax",
     secure: process.env.NODE_ENV === "production",
     path: "/",
     // No maxAge on purpose: a session cookie, so shutting the browser
-    // shuts every door whatever the four hours say.
+    // shuts the door whatever the four hours say.
   });
 }
 
-export { lockView, type LockRow };
+/* ── The lock itself ──────────────────────────────────────────── */
 
-/** The columns the tree is read with, locks included. */
-export const TREE_COLUMNS =
-  "id, parent_id, title, icon, position, updated_at, due_at, due_has_time, due_repeat, lock_hash";
+type Admin = SupabaseClient;
 
-/** A tree row as it comes out of the table. */
-export type RawNoteRow = Omit<NoteRow, "has_lock" | "sealed"> & { lock_hash: string | null };
+/** The person's notepad password, or null if they have none. */
+export async function readNotepadLock(
+  admin: Admin,
+  ownerId: string,
+): Promise<LockSecret | null> {
+  const { data } = await admin
+    .from("note_locks")
+    .select("lock_hash, lock_salt")
+    .eq("owner_id", ownerId)
+    .maybeSingle();
+  if (!data?.lock_hash || !data?.lock_salt) return null;
+  return { hash: data.lock_hash, salt: data.lock_salt };
+}
 
 /**
- * The tree as this browser is allowed to see it.
+ * May this request see the notepad at all?
  *
- * One function, used by the page load AND by every action that hands
- * a fresh tree back, so there is a single place that can be wrong
- * about what may be shipped. `lock_hash` is destructured off and
- * discarded: the digest must never reach a browser, where it could be
- * ground against offline at leisure.
+ * The single question every page load and every action asks. Both
+ * halves matter: a lock that exists, and a browser that has not given
+ * the password. Called before anything is read, so that a shut
+ * notepad costs one small query and sends nothing.
  */
-export function visibleRows(rows: RawNoteRow[], unlocked: Set<string>): NoteRow[] {
-  const { sealed, hidden } = lockView(rows, unlocked);
-  return rows
-    .filter((r) => !hidden.has(r.id))
-    .map(({ lock_hash, ...r }) => ({
-      ...r,
-      has_lock: !!lock_hash,
-      sealed: sealed.has(r.id),
-    }));
+export async function notepadShut(admin: Admin, ownerId: string): Promise<boolean> {
+  const lock = await readNotepadLock(admin, ownerId);
+  if (!lock) return false;
+  return !(await isNotepadOpen(ownerId));
 }
+
+/** The columns the tree is read with. No lock columns any more — the
+ *  lock is one row in note_locks, not a field on every page. */
+export const TREE_COLUMNS =
+  "id, parent_id, title, icon, position, updated_at, due_at, due_has_time, due_repeat";

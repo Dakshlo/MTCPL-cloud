@@ -14,9 +14,10 @@ import { redirect } from "next/navigation";
 import { getAuthContext, requireAuth, getDefaultRouteForProfile } from "@/lib/auth";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { canUseNotes } from "@/lib/notes-access";
-import { TREE_COLUMNS, readUnlocked, visibleRows, type RawNoteRow } from "@/lib/notes-lock";
+import { TREE_COLUMNS, notepadShut, readNotepadLock } from "@/lib/notes-lock";
 import { parsePrefs, type NoteRow } from "@/lib/notes";
 import { NotesClient } from "./notes-client";
+import { NotesGate } from "./notes-gate";
 
 export const dynamic = "force-dynamic";
 
@@ -49,10 +50,31 @@ export default async function NotesPage({
   if (!canUseNotes(profile)) redirect(getDefaultRouteForProfile(profile));
 
   const admin = createAdminSupabaseClient();
+
+  /**
+   * The door, before anything is read (mig 249).
+   *
+   * This is the whole of the feature's security and it is
+   * deliberately HERE, ahead of the queries, not in a filter in the
+   * browser. A shut notepad costs one small lookup and returns a
+   * password box: no tree, no titles, no settings, nothing about how
+   * many notebooks there are. A title is already content — a page
+   * called "Money to give Ramesh" has said the thing — so the only
+   * safe amount to ship before the password is none.
+   */
+  if (await notepadShut(admin, profile.id)) {
+    return (
+      <>
+        <span className="allow-portrait" hidden />
+        <NotesGate back={openId} />
+      </>
+    );
+  }
+
   // Both at once: the tree and the person's display settings are
   // independent, and waiting for one before asking for the other adds
   // a round trip to every single load of the page.
-  const [treeRes, prefRes] = await Promise.all([
+  const [treeRes, prefRes, lockRow] = await Promise.all([
     admin
       .from("notes")
       .select(TREE_COLUMNS)
@@ -60,22 +82,13 @@ export default async function NotesPage({
       .order("position", { ascending: true })
       .order("created_at", { ascending: true }),
     admin.from("profiles").select("notes_prefs").eq("id", profile.id).maybeSingle(),
+    // Only so the ⋯ menu can offer "change" rather than "set". The
+    // digest itself stays here; what crosses to the browser is one
+    // boolean.
+    readNotepadLock(admin, profile.id),
   ]);
 
-  /**
-   * Cut the locked notebooks out before anything is sent (mig 246).
-   *
-   * This is the whole of the feature's security and it is deliberately
-   * HERE, on the server, not in a filter in the browser. A sealed
-   * notebook's own name goes out — he has to have a door to knock on —
-   * and lock_hash itself never does; everything inside it is dropped
-   * from the array, titles included, because a page called "Money to
-   * give Ramesh" has already said the thing.
-   */
-  const notes: NoteRow[] = visibleRows(
-    (treeRes.data ?? []) as unknown as RawNoteRow[],
-    await readUnlocked(profile.id),
-  );
+  const notes: NoteRow[] = (treeRes.data ?? []) as unknown as NoteRow[];
 
   return (
     <>
@@ -89,12 +102,11 @@ export default async function NotesPage({
         initialNotes={notes}
         initialPrefs={parsePrefs(prefRes.data?.notes_prefs)}
         // Only honour it if it is really his — an id in a URL must
-        // never be a way to ask whether somebody else's page exists —
-        // and not if it is behind a shut door: a reminder's own link
-        // must not walk past the password.
-        initialOpenId={
-          openId && notes.some((x) => x.id === openId && !x.sealed) ? openId : null
-        }
+        // never be a way to ask whether somebody else's page exists.
+        // Walking past the password is already impossible: a shut
+        // notepad never reaches this line.
+        initialOpenId={openId && notes.some((x) => x.id === openId) ? openId : null}
+        hasLock={!!lockRow}
       />
     </>
   );

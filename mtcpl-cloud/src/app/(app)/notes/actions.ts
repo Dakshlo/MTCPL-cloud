@@ -23,12 +23,12 @@ import { requireAuth } from "@/lib/auth";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { canUseNotes } from "@/lib/notes-access";
 import {
-  TREE_COLUMNS, checkPasswordShape, hashLockPassword, lockView,
-  readUnlocked, verifyLockPassword, visibleRows, writeUnlocked,
-  type RawNoteRow,
+  TREE_COLUMNS, checkPasswordShape, hashLockPassword, notepadShut,
+  readNotepadLock, setNotepadOpen, verifyLockPassword,
 } from "@/lib/notes-lock";
 import {
-  BLOCK_TYPES, UNTITLED, dayToInstant, nextOccurrence, parsePrefs, parseRepeat,
+  BLOCK_TYPES, UNTITLED, canIndent, dayToInstant, indentOf, nextOccurrence,
+  parsePrefs, parseRepeat,
   type Block, type BlockType, type NotePrefs, type NoteRow, type Repeat,
 } from "@/lib/notes";
 
@@ -43,51 +43,43 @@ async function gate() {
 }
 
 /**
- * Is this note behind a password that has not been given? (mig 246)
+ * Is this request allowed to touch the notepad at all? (mig 249)
  *
- * EVERY action that reads or writes a note runs through here, not
- * only the one that opens it. A sealed notebook whose pages could
- * still be renamed, re-dated, moved or deleted by whoever is at the
- * laptop would be a lock on the reading and nothing else — and the
- * worst of those is delete, which needs no reading at all to destroy
- * the thing the password was protecting.
+ * EVERY action runs through here, not only the one that opens a page.
+ * A server action is a URL: a locked notepad whose pages could still
+ * be renamed, re-dated, moved or deleted by whoever is at the laptop
+ * would be a lock on the reading and nothing else — and the worst of
+ * those is delete, which needs no reading at all to destroy the thing
+ * the password was protecting.
  *
- * Returns null when the note may be touched, or the refusal to send
- * back. The refusal never says whether the id exists.
+ * Returns null when the notepad may be touched, or the refusal to
+ * send back.
+ *
+ * Under migration 246 this took a list of note ids and walked the
+ * tree, because a lock could sit at any depth. With one door at the
+ * front the question no longer depends on which page is being
+ * touched, which is both simpler and one fewer thing to get wrong.
  */
 async function door(
   admin: ReturnType<typeof createAdminSupabaseClient>,
   ownerId: string,
-  ...ids: Array<string | null | undefined>
 ): Promise<Err | null> {
-  const wanted = ids.filter((x): x is string => !!x);
-  if (!wanted.length) return null;
-
-  const { data } = await admin.from("notes")
-    .select("id, parent_id, lock_hash").eq("owner_id", ownerId);
-  const rows = (data ?? []) as Array<{ id: string; parent_id: string | null; lock_hash: string | null }>;
-  const { sealed, hidden } = lockView(rows, await readUnlocked(ownerId));
-
-  for (const id of wanted) {
-    if (sealed.has(id) || hidden.has(id)) {
-      return { ok: false, error: "That page is locked. Open it with its password first." };
-    }
-  }
-  return null;
+  if (!(await notepadShut(admin, ownerId))) return null;
+  return { ok: false, error: "Your notepad is locked. Open it with your password first." };
 }
 
-/** The tree as this browser may see it, after a lock has changed. */
+/** The whole tree. Nothing to filter any more: a browser that gets
+ *  this far has already given the password. */
 async function freshTree(
   admin: ReturnType<typeof createAdminSupabaseClient>,
   ownerId: string,
-  unlocked: Set<string>,
 ): Promise<NoteRow[]> {
   const { data } = await admin.from("notes")
     .select(TREE_COLUMNS)
     .eq("owner_id", ownerId)
     .order("position", { ascending: true })
     .order("created_at", { ascending: true });
-  return visibleRows((data ?? []) as unknown as RawNoteRow[], unlocked);
+  return (data ?? []) as unknown as NoteRow[];
 }
 
 /** Siblings are spaced 10 apart so one can be dropped between two
@@ -119,7 +111,7 @@ export async function createNoteAction(
     const { data: parent } = await admin.from("notes")
       .select("id").eq("id", parentId).eq("owner_id", profile.id).maybeSingle();
     if (!parent) return { ok: false, error: "That page is gone." };
-    const shut = await door(admin, profile.id, parentId);
+    const shut = await door(admin, profile.id);
     if (shut) return shut;
   }
 
@@ -154,6 +146,10 @@ export async function saveNoteAction(
       id: typeof b?.id === "string" && b.id ? b.id.slice(0, 40) : Math.random().toString(36).slice(2, 10),
       type,
       text: typeof b?.text === "string" ? b.text.slice(0, 20000) : "",
+      // Clamped here too, not only in the browser: the depth drives a
+      // padding, and an arbitrary number from a hand-rolled request
+      // would push a line off the side of the page for good.
+      ...(canIndent(type) && indentOf(b ?? {}) > 0 ? { indent: indentOf(b ?? {}) } : {}),
       ...(type === "todo" ? { checked: b?.checked === true } : {}),
       ...(type === "remind"
         ? {
@@ -172,7 +168,7 @@ export async function saveNoteAction(
 
   const savedAt = new Date().toISOString();
   const admin = createAdminSupabaseClient();
-  const shut = await door(admin, profile.id, id);
+  const shut = await door(admin, profile.id);
   if (shut) return shut;
   const { error } = await admin.from("notes")
     .update({ title: (title ?? "").slice(0, 300), body: clean, updated_at: savedAt })
@@ -281,7 +277,7 @@ export async function renameNoteAction(id: string, title: string): Promise<Ok<ob
   const profile = await gate();
   if (!profile) return { ok: false, error: "Not allowed." };
   const admin = createAdminSupabaseClient();
-  const shut = await door(admin, profile.id, id);
+  const shut = await door(admin, profile.id);
   if (shut) return shut;
   const { error } = await admin.from("notes")
     .update({ title: (title ?? "").slice(0, 300), updated_at: new Date().toISOString() })
@@ -294,7 +290,7 @@ export async function setNoteIconAction(id: string, icon: string | null): Promis
   const profile = await gate();
   if (!profile) return { ok: false, error: "Not allowed." };
   const admin = createAdminSupabaseClient();
-  const shut = await door(admin, profile.id, id);
+  const shut = await door(admin, profile.id);
   if (shut) return shut;
   const { error } = await admin.from("notes")
     .update({ icon: icon ? icon.slice(0, 8) : null, updated_at: new Date().toISOString() })
@@ -320,7 +316,7 @@ export async function deleteNoteAction(id: string): Promise<Ok<{ removed: number
   // The one that matters most: deleting a locked notebook destroys
   // exactly what the password was there to protect, and needs no
   // reading to do it.
-  const shut = await door(admin, profile.id, id);
+  const shut = await door(admin, profile.id);
   if (shut) return shut;
 
   const { data: all } = await admin.from("notes")
@@ -361,9 +357,7 @@ export async function moveNoteAction(
   if (!profile) return { ok: false, error: "Not allowed." };
   if (id === newParentId) return { ok: false, error: "A page cannot hold itself." };
   const admin = createAdminSupabaseClient();
-  // Both ends: a sealed page cannot be dragged out of its notebook,
-  // and nothing can be dropped into a notebook that is shut.
-  const shut = await door(admin, profile.id, id, newParentId);
+  const shut = await door(admin, profile.id);
   if (shut) return shut;
 
   const { data: all } = await admin.from("notes")
@@ -425,9 +419,7 @@ export async function openNoteAction(
   const profile = await gate();
   if (!profile) return { ok: false, error: "Not allowed." };
   const admin = createAdminSupabaseClient();
-  // The browser already knows which rows are sealed and will not ask
-  // for one; this is here because the browser is not what enforces it.
-  const shut = await door(admin, profile.id, id);
+  const shut = await door(admin, profile.id);
   if (shut) return shut;
   const { data, error } = await admin.from("notes")
     .select("title, icon, body, due_at, due_has_time, due_repeat, remind_at").eq("id", id).eq("owner_id", profile.id).maybeSingle();
@@ -501,7 +493,7 @@ export async function setNoteDueAction(
   const nextAt = firstFiring(dueAt, rep);
 
   const admin = createAdminSupabaseClient();
-  const shut = await door(admin, profile.id, id);
+  const shut = await door(admin, profile.id);
   if (shut) return shut;
   const { error } = await admin
     .from("notes")
@@ -535,24 +527,35 @@ function firstFiring(at: string | null, repeat: Repeat): string | null {
   return Date.parse(at) <= Date.now() ? (nextOccurrence(at, repeat) ?? at) : at;
 }
 
-/* ── Locks (mig 246) ──────────────────────────────────────────────
+/* ── The lock (migs 246, 249) ─────────────────────────────────────
  *
- * Four actions: put a password on, give it, take it off, and shut the
- * door again. The password itself is never stored, never logged and
- * never returned — only a scrypt digest over a per-note salt goes
- * into the table. See lib/notes-lock for the reasoning.
+ * One password for the whole notepad. Four actions: set or change it,
+ * give it, take it off, and shut the door again without waiting for
+ * the session to end.
  *
- * Each of them hands back the tree as this browser may now see it, so
- * the pages that appear or vanish do so in one step and the browser
- * never has to work out for itself what it is allowed to hold. The
- * server is the only thing that knows.
+ * The password itself is never stored, never logged and never
+ * returned — only a scrypt digest over a per-person salt goes into
+ * note_locks. See lib/notes-lock for the reasoning, and for why this
+ * is a door rather than a safe.
+ *
+ * None of these hands back a tree. Under migration 246 they had to,
+ * because a password changed which rows a browser was allowed to
+ * hold. With one door at the front the tree is either all there or
+ * the page never rendered, so the browser simply reloads.
  */
 
-/** Put a password on a notebook. Covers everything inside it. */
-export async function lockNoteAction(
-  id: string,
+/**
+ * Set the notepad password, or change it.
+ *
+ * `current` is required when there is already a lock, even though the
+ * notepad is open — the point of a password is that the person at the
+ * keyboard knows the word, and "open on this laptop since lunchtime"
+ * is not that.
+ */
+export async function setNotepadPasswordAction(
   password: string,
-): Promise<Ok<{ notes: NoteRow[] }> | Err> {
+  current?: string,
+): Promise<Ok<{ had: boolean }> | Err> {
   const profile = await gate();
   if (!profile) return { ok: false, error: "Not allowed." };
 
@@ -560,126 +563,100 @@ export async function lockNoteAction(
   if (bad) return { ok: false, error: bad };
 
   const admin = createAdminSupabaseClient();
-  // Locking something you cannot currently read would let a passer-by
-  // put a second password on a notebook that is already shut.
-  const shut = await door(admin, profile.id, id);
+  const shut = await door(admin, profile.id);
   if (shut) return shut;
 
-  const { data: row } = await admin.from("notes")
-    .select("id, lock_hash").eq("id", id).eq("owner_id", profile.id).maybeSingle();
-  if (!row) return { ok: false, error: "That page is gone." };
-  if (row.lock_hash) {
-    return { ok: false, error: "This page already has a password. Remove it first to change it." };
+  const existing = await readNotepadLock(admin, profile.id);
+  if (existing) {
+    if (!verifyLockPassword(String(current ?? ""), existing)) {
+      return { ok: false, error: "That is not your current password." };
+    }
   }
 
   const secret = hashLockPassword(password);
-  const { error } = await admin.from("notes")
-    .update({ lock_hash: secret.hash, lock_salt: secret.salt, locked_at: new Date().toISOString() })
-    .eq("id", id).eq("owner_id", profile.id);
+  const now = new Date().toISOString();
+  const { error } = await admin.from("note_locks").upsert({
+    owner_id: profile.id,
+    lock_hash: secret.hash,
+    lock_salt: secret.salt,
+    locked_at: now,
+    updated_at: now,
+  });
   if (error) return { ok: false, error: error.message };
 
-  // He is standing on the page he just locked. Throwing him straight
-  // back out to type the password he set two seconds ago would read
-  // as the thing having gone wrong.
-  const open = await readUnlocked(profile.id);
-  open.add(id);
-  await writeUnlocked(profile.id, open);
+  // He is standing in the notepad he just locked. Throwing him out to
+  // type the password he set two seconds ago would read as the thing
+  // having gone wrong.
+  await setNotepadOpen(profile.id, true);
 
-  return { ok: true, notes: await freshTree(admin, profile.id, open) };
+  return { ok: true, had: !!existing };
 }
 
 /**
- * Give the password: open the door for this browser session.
+ * Give the password: open the notepad for this browser session.
  *
  * A wrong password costs the same scrypt wait as a right one, which
  * is the rate limit — there is no attempt counter, because a counter
  * on a one-person notebook mostly locks the owner out of his own
  * writing after he mistypes it three times.
  */
-export async function unlockNoteAction(
-  id: string,
+export async function unlockNotepadAction(
   password: string,
-): Promise<Ok<{ notes: NoteRow[] }> | Err> {
+): Promise<Ok<unknown> | Err> {
   const profile = await gate();
   if (!profile) return { ok: false, error: "Not allowed." };
   if (typeof password !== "string" || !password) {
-    return { ok: false, error: "Type the password." };
+    return { ok: false, error: "Type your password." };
   }
 
   const admin = createAdminSupabaseClient();
-  const { data: row } = await admin.from("notes")
-    .select("lock_hash, lock_salt").eq("id", id).eq("owner_id", profile.id).maybeSingle();
-  // Deliberately the same words whether the page is missing, somebody
-  // else's, or simply not locked: a wrong answer must not be a way to
-  // learn what exists.
-  if (!row?.lock_hash || !row.lock_salt) return { ok: false, error: "That did not open it." };
-
-  if (!verifyLockPassword(password, { hash: row.lock_hash, salt: row.lock_salt })) {
+  const lock = await readNotepadLock(admin, profile.id);
+  // Deliberately the same words whether there is no lock at all or
+  // the word is wrong: an answer here must not be a way to learn
+  // whether somebody's notepad is locked.
+  if (!lock || !verifyLockPassword(password, lock)) {
     return { ok: false, error: "That password is not right." };
   }
 
-  const open = await readUnlocked(profile.id);
-  open.add(id);
-  await writeUnlocked(profile.id, open);
-
-  return { ok: true, notes: await freshTree(admin, profile.id, open) };
+  await setNotepadOpen(profile.id, true);
+  return { ok: true };
 }
 
-/**
- * Take the password off for good.
- *
- * Asks for it again even though the door is already open: the point
- * of a lock is that the person at the keyboard has to know the word,
- * and "open on this laptop since lunchtime" is not that.
- */
-export async function removeLockAction(
-  id: string,
+/** Take the password off for good. Asks for it again on the way out. */
+export async function removeNotepadPasswordAction(
   password: string,
-): Promise<Ok<{ notes: NoteRow[] }> | Err> {
+): Promise<Ok<unknown> | Err> {
   const profile = await gate();
   if (!profile) return { ok: false, error: "Not allowed." };
 
   const admin = createAdminSupabaseClient();
-  const { data: row } = await admin.from("notes")
-    .select("lock_hash, lock_salt").eq("id", id).eq("owner_id", profile.id).maybeSingle();
-  if (!row?.lock_hash || !row.lock_salt) return { ok: false, error: "That page has no password." };
+  const lock = await readNotepadLock(admin, profile.id);
+  if (!lock) return { ok: false, error: "Your notepad has no password." };
 
-  if (!verifyLockPassword(String(password ?? ""), { hash: row.lock_hash, salt: row.lock_salt })) {
+  if (!verifyLockPassword(String(password ?? ""), lock)) {
     return { ok: false, error: "That password is not right." };
   }
 
-  const { error } = await admin.from("notes")
-    .update({ lock_hash: null, lock_salt: null, locked_at: null })
-    .eq("id", id).eq("owner_id", profile.id);
+  const { error } = await admin.from("note_locks").delete().eq("owner_id", profile.id);
   if (error) return { ok: false, error: error.message };
 
-  // Drop it from the open set as well. Leaving a stale id in the
-  // cookie is harmless today and would silently pre-open the page if
-  // he ever put a password back on it within the same session.
-  const open = await readUnlocked(profile.id);
-  open.delete(id);
-  await writeUnlocked(profile.id, open);
-
-  return { ok: true, notes: await freshTree(admin, profile.id, open) };
+  // Clear the cookie too. It is harmless today and would silently
+  // pre-open the notepad if he put a password back on within the
+  // same session.
+  await setNotepadOpen(profile.id, false);
+  return { ok: true };
 }
 
 /**
  * Shut the door again now, without waiting for the session to end.
  *
- * With no id, shuts every one of them — the thing to press when he is
- * leaving the laptop on the desk. Needs no password: closing a door
- * is never the dangerous direction.
+ * The thing to press when he is leaving the laptop on the desk.
+ * Needs no password: shutting a door is never the dangerous
+ * direction.
  */
-export async function relockNoteAction(
-  id?: string | null,
-): Promise<Ok<{ notes: NoteRow[] }> | Err> {
+export async function lockNotepadNowAction(): Promise<Ok<unknown> | Err> {
   const profile = await gate();
   if (!profile) return { ok: false, error: "Not allowed." };
-
-  const admin = createAdminSupabaseClient();
-  const open = await readUnlocked(profile.id);
-  if (id) open.delete(id); else open.clear();
-  await writeUnlocked(profile.id, open);
-
-  return { ok: true, notes: await freshTree(admin, profile.id, open) };
+  await setNotepadOpen(profile.id, false);
+  return { ok: true };
 }

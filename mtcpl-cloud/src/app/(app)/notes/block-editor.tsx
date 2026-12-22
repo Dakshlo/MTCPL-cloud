@@ -33,8 +33,9 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  BLOCK_TYPES, REPEATS, REPEAT_LABELS, chipLabel, dayToInstant, instantToDay,
-  instantToTime, isOverdue, newBlock, parseRepeat, todayInIndia, whenLabel,
+  BLOCK_TYPES, MAX_INDENT, REPEATS, REPEAT_LABELS, bulletAt, canIndent,
+  chipLabel, dayToInstant, indentOf, instantToDay, instantToTime, isOverdue,
+  newBlock, numberAt, numberLabel, parseRepeat, todayInIndia, whenLabel,
   type Block, type BlockType, type Repeat,
 } from "@/lib/notes";
 
@@ -63,12 +64,41 @@ const SPEC: Record<BlockType, { label: string; hint: string; md?: string[]; icon
  * shortcut silently did nothing. Matching the prefix fires on whatever
  * event the marker and its space happen to arrive in.
  */
-function mdTypeFor(text: string): { type: BlockType; rest: string } | null {
-  const sp = text.indexOf(" ");
+/**
+ * The deepest a line may sit, given the line above it.
+ *
+ * Tab enforces this, so the typed "  - " and a pasted markdown list
+ * have to as well — otherwise the first line of a page could be typed
+ * straight to depth 2 and render as "a." under nothing, and the
+ * numbering has no run to count.
+ */
+function ceilingUnder(above: Block | null | undefined): number {
+  return above && canIndent(above.type)
+    ? Math.min(indentOf(above) + 1, MAX_INDENT)
+    : 0;
+}
+
+function mdTypeFor(text: string): { type: BlockType; rest: string; indent: number } | null {
+  /**
+   * Leading spaces say how deep the line is, two to a level.
+   *
+   * A phone keyboard has no Tab, so "  - " is the only way to write a
+   * sub-item on the device he is most likely to be holding, and it is
+   * the convention every markdown editor already uses.
+   */
+  const lead = text.length - text.trimStart().length;
+  const body = text.slice(lead);
+  const sp = body.indexOf(" ");
   if (sp <= 0) return null;
-  const head = text.slice(0, sp);
+  const head = body.slice(0, sp);
   for (const t of BLOCK_TYPES) {
-    if (SPEC[t].md?.includes(head)) return { type: t, rest: text.slice(sp + 1) };
+    if (SPEC[t].md?.includes(head)) {
+      return {
+        type: t,
+        rest: body.slice(sp + 1),
+        indent: canIndent(t) ? Math.min(Math.floor(lead / 2), MAX_INDENT) : 0,
+      };
+    }
   }
   return null;
 }
@@ -282,8 +312,17 @@ export function BlockEditor({
       if (md) {
         const { type: t, rest } = md;
         const next = blocks.slice();
+        // The typed depth only applies when it asked for one; otherwise
+        // the line keeps the depth it already had, so turning an
+        // indented paragraph into a bullet does not throw it back out
+        // to the margin.
+        const depth = Math.min(
+          md.indent || (canIndent(t) ? indentOf(b) : 0),
+          ceilingUnder(i > 0 ? blocks[i - 1] : null),
+        );
         next[i] = {
           ...b, type: t, text: t === "divider" ? "" : rest,
+          ...(depth > 0 ? { indent: depth } : { indent: undefined }),
           ...(t === "todo" ? { checked: false } : {}),
           ...(t === "remind" ? {} : { remindAt: null, hasTime: false }),
         };
@@ -310,6 +349,7 @@ export function BlockEditor({
     const next = blocks.slice();
     next[i] = {
       ...next[i], type, text: "",
+      ...(canIndent(type) ? {} : { indent: undefined }),
       ...(type === "todo" ? { checked: false } : {}),
       ...(type === "remind" ? {} : { remindAt: null, hasTime: false }),
     };
@@ -331,11 +371,16 @@ export function BlockEditor({
     // A list carries on; everything else drops back to plain text, so
     // Enter twice at the end of a list gets you out of it.
     const carry = b.type === "bullet" || b.type === "number" || b.type === "todo";
+    const depth = indentOf(b);
     if (carry && b.text.trim() === "") {
+      // An empty indented list line steps OUT before it gives up being
+      // a list at all, so Enter walks back up the levels the way it
+      // walked down them.
+      if (depth > 0) { patch(i, { indent: depth - 1 }); return; }
       patch(i, { type: "p", checked: undefined });
       return;
     }
-    const fresh = newBlock(carry ? b.type : "p");
+    const fresh = newBlock(carry ? b.type : "p", "", carry ? depth : 0);
     if (carry && b.type === "todo") fresh.checked = false;
     const next = blocks.slice();
     next.splice(i + 1, 0, fresh);
@@ -385,12 +430,23 @@ export function BlockEditor({
   const insertLines = (i: number, el: HTMLDivElement, text: string) => {
     const lines = text.split(/\r?\n/).filter((l, k, a) => l.trim() !== "" || k === a.length - 1);
     if (lines.length === 0) return;
-    const made = lines.map((line) => {
+    // Depth is clamped against the line before it IN THE PASTE, not
+    // against the document, so a nested list keeps its own shape while
+    // still never jumping two levels at once.
+    const made: Block[] = [];
+    let prev: Block | null = i > 0 ? blocks[i - 1] : null;
+    for (const line of lines) {
       const md = mdTypeFor(line);
-      return md && md.type !== "divider"
-        ? { ...newBlock(md.type, md.rest), ...(md.type === "todo" ? { checked: false } : {}) }
-        : newBlock("p", line);
-    });
+      const made1: Block =
+        md && md.type !== "divider"
+          ? {
+              ...newBlock(md.type, md.rest, Math.min(md.indent, ceilingUnder(prev))),
+              ...(md.type === "todo" ? { checked: false } : {}),
+            }
+          : newBlock("p", line);
+      made.push(made1);
+      prev = made1;
+    }
     const next = blocks.slice();
     const head = next[i];
     // Typing into an empty line replaces it; typing into a line with
@@ -406,6 +462,33 @@ export function BlockEditor({
     focusWanted.current = { id: made[made.length - 1].id, at: "end" };
   };
 
+  /**
+   * Push a line in, or pull it back out.
+   *
+   * A line may only ever be one step deeper than the one above it.
+   * Without that rule you can Tab the first line of a page to depth 3
+   * and get a sub-sub-sub-item of nothing — numbered i., because its
+   * run has no parent to count from. With it, depth is always
+   * something you can see the reason for on screen.
+   */
+  const shift = (i: number, by: 1 | -1) => {
+    const b = blocks[i];
+    if (!canIndent(b.type)) return false;
+    const d = indentOf(b);
+    if (by < 0) {
+      if (d === 0) return false;
+      patch(i, { indent: d - 1 });
+      return true;
+    }
+    const above = i > 0 ? blocks[i - 1] : null;
+    const ceiling = above && canIndent(above.type)
+      ? Math.min(indentOf(above) + 1, MAX_INDENT)
+      : 0;
+    if (d >= ceiling) return false;
+    patch(i, { indent: d + 1 });
+    return true;
+  };
+
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>, i: number) => {
     const b = blocks[i];
     const el = e.currentTarget;
@@ -413,6 +496,24 @@ export function BlockEditor({
     if (slash?.id === b.id && (e.key === "Escape")) {
       setSlash(null);
       e.preventDefault();
+      return;
+    }
+
+    /**
+     * Tab indents; Shift+Tab steps back out.
+     *
+     * preventDefault either way, even when nothing moves. Tab's
+     * default here is to leap the caret out of the writing and onto
+     * the next control, and a person pressing it at the top of a
+     * numbered list meant to indent — losing their place in the
+     * document instead would read as the editor having thrown them
+     * out.
+     */
+    if (e.key === "Tab") {
+      e.preventDefault();
+      if (shift(i, e.shiftKey ? -1 : 1)) {
+        focusWanted.current = { id: b.id, at: "end" };
+      }
       return;
     }
 
@@ -430,6 +531,16 @@ export function BlockEditor({
     }
 
     if (e.key === "Backspace" && caretAtStart(el)) {
+      // An indented line steps out before anything else happens. The
+      // alternative is that Backspace at the head of a sub-item
+      // swallows it into the line above, which is never what somebody
+      // tidying up an indent meant.
+      if (indentOf(b) > 0) {
+        e.preventDefault();
+        patch(i, { indent: indentOf(b) - 1 });
+        focusWanted.current = { id: b.id, at: "start" };
+        return;
+      }
       // A styled empty line becomes a plain one before it is removed —
       // one Backspace to undo "make this a heading" is what a person
       // expects, and it saves them retyping the words.
@@ -500,14 +611,6 @@ export function BlockEditor({
     insertLines(i, e.currentTarget, text);
   };
 
-  /** A numbered list restarts wherever the run of them starts, so two
-   *  lists separated by a paragraph both begin at 1. */
-  const numberFor = (i: number) => {
-    let n = 1;
-    for (let k = i - 1; k >= 0 && blocks[k].type === "number"; k--) n++;
-    return n;
-  };
-
   return (
     <div className="nb-doc">
       {blocks.map((b, i) => {
@@ -533,11 +636,28 @@ export function BlockEditor({
           );
         }
 
+        // Read through canIndent, not the raw field: the server drops
+        // the depth of a line that cannot carry one, and a screen that
+        // kept drawing it would quietly disagree with the next reload.
+        const depth = canIndent(b.type) ? indentOf(b) : 0;
+
         return (
-          <div key={b.id} className={`nb-row nb-row--${b.type}`}>
-            {b.type === "bullet" && <span className="nb-marker" aria-hidden>•</span>}
+          <div
+            key={b.id}
+            className={`nb-row nb-row--${b.type}`}
+            /* An inline style rather than a class per depth: it is one
+               number, and four classes that only differ by a padding
+               is four things to keep in step with MAX_INDENT. */
+            style={depth ? { marginLeft: depth * 26 } : undefined}
+            data-indent={depth || undefined}
+          >
+            {b.type === "bullet" && (
+              <span className="nb-marker" aria-hidden>{bulletAt(depth)}</span>
+            )}
             {b.type === "number" && (
-              <span className="nb-marker nb-marker--num" aria-hidden>{numberFor(i)}.</span>
+              <span className="nb-marker nb-marker--num" aria-hidden>
+                {numberLabel(numberAt(blocks, i), depth)}
+              </span>
             )}
             {b.type === "remind" && <span className="nb-marker nb-marker--rem" aria-hidden>⏰</span>}
             {b.type === "todo" && (

@@ -26,9 +26,9 @@ import {
   type Repeat,
 } from "@/lib/notes";
 import {
-  createNoteAction, deleteNoteAction, lockNoteAction, openNoteAction,
-  relockNoteAction, removeLockAction, saveNoteAction, saveNotePrefsAction,
-  setNoteDueAction, setNoteIconAction, unlockNoteAction,
+  createNoteAction, deleteNoteAction, lockNotepadNowAction, openNoteAction,
+  removeNotepadPasswordAction, saveNoteAction, saveNotePrefsAction,
+  setNoteDueAction, setNoteIconAction, setNotepadPasswordAction,
 } from "./actions";
 import { BlockEditor } from "./block-editor";
 import { NotesStyles } from "./notes-styles";
@@ -53,11 +53,14 @@ export function NotesClient({
   initialNotes,
   initialPrefs,
   initialOpenId = null,
+  hasLock = false,
 }: {
   initialNotes: NoteRow[];
   initialPrefs: NotePrefs;
   /** Arrived from a reminder's link: open this page straight away. */
   initialOpenId?: string | null;
+  /** Does this person have a notepad password at all? (mig 249) */
+  hasLock?: boolean;
 }) {
   const [notes, setNotes] = useState<NoteRow[]>(initialNotes);
   const [prefs, setPrefs] = useState<NotePrefs>(initialPrefs);
@@ -90,17 +93,16 @@ export function NotesClient({
   const [dueOpen, setDueOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   /**
-   * Locks (mig 246).
+   * The lock (mig 249).
    *
-   * `lockFor` is the sealed notebook he has knocked on — the main
-   * pane shows its password screen instead of a page. `lockDialog`
-   * is the one asking him to SET or REMOVE a password on the page he
-   * already has open. Separate, because they are different questions
-   * and conflating them is how you end up asking for a password you
-   * meant to be setting.
+   * One password for the whole notepad, so there is no password
+   * SCREEN in here any more — a browser that has not given the word
+   * never renders this component at all; see notes-gate. All that is
+   * left is the dialog that sets, changes or removes it.
    */
-  const [lockFor, setLockFor] = useState<string | null>(null);
-  const [lockDialog, setLockDialog] = useState<null | "set" | "remove">(null);
+  const [lockDialog, setLockDialog] = useState<null | "set" | "change" | "remove">(null);
+  /** Mirrors the server for this session; the page reloads otherwise. */
+  const [locked, setLocked] = useState(hasLock);
   /** Only to re-render the arrows; the stack itself lives in a ref. */
   const [histAt, setHistAt] = useState(0);
 
@@ -296,7 +298,6 @@ export function NotesClient({
       id: r.id, parent_id: parentId, title: "", icon: null,
       position: Number.MAX_SAFE_INTEGER, updated_at: new Date().toISOString(),
       due_at: null, due_has_time: false, due_repeat: "none",
-      has_lock: false, sealed: false,
     };
     setNotes((ns) => [...ns, row]);
     if (parentId) setCollapsed((c) => { const n = new Set(c); n.delete(parentId); return n; });
@@ -423,86 +424,92 @@ export function NotesClient({
     if (!keepOpen || !day) setDueOpen(false);
   }, []);
 
-  /* ── Locks ─────────────────────────────────────────────────────
+  /* ── The lock (mig 249) ────────────────────────────────────────
    *
-   * Every one of these hands the whole tree back from the server
-   * rather than patching the rows here. Working out in the browser
-   * which pages a password has just revealed or hidden would be a
-   * second implementation of the rule that decides what he may read,
-   * and the two would eventually disagree. There is one.
+   * One password, at the front of the notepad. Setting or removing it
+   * reloads the page rather than patching rows here: the server is
+   * the only thing that knows whether the notepad may be read, and a
+   * browser that worked it out for itself would be a second
+   * implementation of that rule, eventually disagreeing with the
+   * first.
    */
 
-  /** Knock on a sealed notebook: the password screen, not the page. */
-  const knock = useCallback((id: string) => {
-    setLockFor(id);
-    setTreeOpen(false);
-    setErr(null);
-  }, []);
-
-  /** Give the password. On the way in, open the page he asked for. */
-  const givePassword = useCallback(async (id: string, password: string): Promise<string | null> => {
-    const r = await unlockNoteAction(id, password);
-    if (!r.ok) return r.error;
-    setNotes(r.notes);
-    setLockFor(null);
-    await open(id);
-    return null;
-  }, [open]);
-
-  /** Put a password on the page he is reading. */
-  const putLock = useCallback(async (password: string): Promise<string | null> => {
-    const id = live.current.openId;
-    if (!id) return "Open a page first.";
-    await flush();                       // never lock a door on unsaved words
-    const r = await lockNoteAction(id, password);
-    if (!r.ok) return r.error;
-    setNotes(r.notes);
-    setLockDialog(null);
-    return null;
-  }, [flush]);
+  /** Set it the first time, or change it. */
+  const putLock = useCallback(
+    async (password: string, current?: string): Promise<string | null> => {
+      await flush();                     // never lock a door on unsaved words
+      const r = await setNotepadPasswordAction(password, current);
+      if (!r.ok) return r.error;
+      setLocked(true);
+      setLockDialog(null);
+      return null;
+    },
+    [flush],
+  );
 
   /** Take the password off for good. */
   const dropLock = useCallback(async (password: string): Promise<string | null> => {
-    const id = live.current.openId;
-    if (!id) return "Open a page first.";
-    const r = await removeLockAction(id, password);
+    const r = await removeNotepadPasswordAction(password);
     if (!r.ok) return r.error;
-    setNotes(r.notes);
+    setLocked(false);
     setLockDialog(null);
     return null;
   }, []);
 
   /**
-   * Shut the door again now. With no id, shuts all of them.
+   * Shut the notepad now, without waiting for the session to end.
    *
-   * Flushes first: once the door is shut the server refuses to save
-   * that page, and a locked notebook that quietly swallowed his last
-   * paragraph would be worse than no lock at all. Then, if the page
-   * he was on has just gone behind a password, the editor is closed —
-   * leaving the words on screen would make the lock a decoration.
+   * Flushes first: once the door is shut the server refuses to save,
+   * and a notepad that quietly swallowed his last paragraph on the
+   * way out would be worse than no lock at all.
+   *
+   * Then a HARD navigation, not router.refresh(). A soft refresh
+   * swaps the rendered tree for the password screen and leaves the
+   * previous render's streamed payload sitting in the document's own
+   * script tags — every notebook title still there for anyone who
+   * opens the console at the laptop he just walked away from. Caught
+   * by looking for the titles in innerHTML after pressing it. The
+   * whole document has to go.
    */
-  const lockNow = useCallback(async (id?: string | null) => {
+  const lockNow = useCallback(async () => {
     if (live.current.openId) await flush();
     setBusy(true);
-    const r = await relockNoteAction(id ?? null);
-    setBusy(false);
-    if (!r.ok) { setErr(r.error); return; }
-    setNotes(r.notes);
+    const r = await lockNotepadNowAction();
+    if (!r.ok) { setBusy(false); setErr(r.error); return; }
     setPrefsOpen(false);
-    const here = live.current.openId;
-    if (here && !r.notes.some((x) => x.id === here && !x.sealed)) {
-      setOpenId(null);
-      setTitle("");
-      setBlocks([newBlock()]);
-      setStatus("idle");
-    }
+    window.location.assign("/notes");
   }, [flush]);
 
   const trail = openId ? trailOf(notes, openId) : [];
-  /** The page on screen, for the menu's lock section. */
   const openRow = openId ? notes.find((x) => x.id === openId) ?? null : null;
-  /** Something is open that need not be — offer to shut it. */
-  const anyOpenDoor = notes.some((x) => x.has_lock && !x.sealed);
+
+  /** The ⋯ menu. One instance of the JSX, rendered on both branches:
+   *  everything behind it is the person's, not the page's. */
+  const menu = (
+    <div className="nb-menu-wrap">
+      <button
+        type="button"
+        className="nb-menu-btn"
+        onClick={() => setPrefsOpen((v) => !v)}
+        aria-label="Notepad settings"
+        aria-expanded={prefsOpen}
+      >
+        ⋯
+      </button>
+      {prefsOpen && (
+        <PrefsMenu
+          prefs={prefs}
+          setPref={setPref}
+          hasLock={locked}
+          lock={() => { setPrefsOpen(false); setLockDialog("set"); }}
+          change={() => { setPrefsOpen(false); setLockDialog("change"); }}
+          unlock={() => { setPrefsOpen(false); setLockDialog("remove"); }}
+          lockNow={() => void lockNow()}
+          close={() => setPrefsOpen(false)}
+        />
+      )}
+    </div>
+  );
 
   const renderTree = (parentId: string | null, depth: number): React.ReactNode =>
     childrenOf(notes, parentId)
@@ -530,18 +537,12 @@ export function NotesClient({
               </button>
               <button
                 type="button"
-                className={`nb-item-face${n.sealed ? " nb-item-face--sealed" : ""}`}
-                onClick={() => (n.sealed ? knock(n.id) : void open(n.id))}
-                title={n.sealed ? "Locked — needs its password" : (n.title || UNTITLED)}
+                className="nb-item-face"
+                onClick={() => void open(n.id)}
+                title={n.title || UNTITLED}
               >
-                <span className="nb-item-ico" aria-hidden>{n.sealed ? "🔒" : (n.icon ?? "📄")}</span>
+                <span className="nb-item-ico" aria-hidden>{n.icon ?? "📄"}</span>
                 <span className="nb-item-name">{n.title?.trim() || UNTITLED}</span>
-                {/* Open, but it does carry a password — so he can see
-                    at a glance which of them are his private ones
-                    without having to shut them to find out. */}
-                {n.has_lock && !n.sealed && (
-                  <span className="nb-item-open" title="Unlocked for now" aria-hidden>🔓</span>
-                )}
                 {n.due_at && (
                   <span
                     className={`nb-due-dot${
@@ -553,11 +554,7 @@ export function NotesClient({
                   </span>
                 )}
               </button>
-              {/* Neither on a sealed row. Deleting a locked notebook
-                  destroys exactly what the password protects, and
-                  needs no reading to do it — the server refuses both
-                  as well, this only keeps them out of reach. */}
-              {!n.sealed && (
+              {(
                 <>
                   <button type="button" className="nb-item-add" title="Add a page inside this one"
                     onClick={() => void addPage(n.id)}>+</button>
@@ -577,12 +574,7 @@ export function NotesClient({
     <div
       className="nb"
       data-tree={treeOpen ? "open" : "shut"}
-      /* "open" means the main pane has something in it — a page OR a
-         password screen. On a phone the two panes stack, and a gate
-         with the list still sitting above it put the password box
-         below the fold on the one screen where there is nothing else
-         to do. */
-      data-page={openId || lockFor ? "open" : "shut"}
+      data-page={openId ? "open" : "shut"}
       data-font={prefs.font}
       data-size={prefs.size}
       data-wide={prefs.wide ? "yes" : "no"}
@@ -610,15 +602,15 @@ export function NotesClient({
           ＋ New notebook
         </button>
 
-        {anyOpenDoor && (
+        {locked && (
           <button
             type="button"
             className="nb-lockall"
-            onClick={() => void lockNow(null)}
+            onClick={() => void lockNow()}
             disabled={busy}
-            title="Shut every locked notebook again, now"
+            title="Shut the notepad now, without waiting for the browser to close"
           >
-            🔒 Lock everything
+            🔒 Lock the notepad
           </button>
         )}
 
@@ -642,13 +634,25 @@ export function NotesClient({
           </div>
         )}
 
-        {lockFor ? (
-          <LockGate
-            name={notes.find((x) => x.id === lockFor)?.title?.trim() || UNTITLED}
-            give={(pw) => givePassword(lockFor, pw)}
-            cancel={() => setLockFor(null)}
-          />
-        ) : !openId ? (
+        {!openId ? (
+          <>
+            {/* A bare bar, for the ⋯ alone. Every setting behind it —
+                font, size, width, the password — belongs to the person
+                and not to a page, so a menu that only exists once a
+                page is open would hide the lock from anybody whose
+                notepad is still empty. */}
+            <div className="nb-bar nb-bar--bare">
+              <button
+                type="button"
+                className="nb-pages"
+                onClick={() => setTreeOpen((v) => !v)}
+                aria-label="Show your pages"
+              >
+                ☰
+              </button>
+              <span className="nb-bar-gap" />
+              {menu}
+            </div>
           <div className="nb-welcome">
             <div className="nb-welcome-ico" aria-hidden>📓</div>
             <h1>Your notepad</h1>
@@ -671,6 +675,7 @@ export function NotesClient({
               Start a notebook
             </button>
           </div>
+          </>
         ) : (
           <div className="nb-page">
             <div className="nb-bar">
@@ -739,43 +744,8 @@ export function NotesClient({
                   ↷
                 </button>
               </div>
-              {/* Only when this page actually carries a password.
-                  A lock button on every page would be one more thing
-                  to explain on a screen whose whole virtue is that
-                  there is almost nothing on it. */}
-              {openRow?.has_lock && (
-                <button
-                  type="button"
-                  className="nb-locked"
-                  onClick={() => void lockNow(openId)}
-                  title="Shut it again now"
-                >
-                  🔓 Lock
-                </button>
-              )}
               <SaveLight status={status} />
-              <div className="nb-menu-wrap">
-                <button
-                  type="button"
-                  className="nb-menu-btn"
-                  onClick={() => setPrefsOpen((v) => !v)}
-                  aria-label="Page settings"
-                  aria-expanded={prefsOpen}
-                >
-                  ⋯
-                </button>
-                {prefsOpen && (
-                  <PrefsMenu
-                    prefs={prefs}
-                    setPref={setPref}
-                    hasLock={!!openRow?.has_lock}
-                    lock={() => { setPrefsOpen(false); setLockDialog("set"); }}
-                    unlock={() => { setPrefsOpen(false); setLockDialog("remove"); }}
-                    lockNow={() => void lockNow(openId)}
-                    close={() => setPrefsOpen(false)}
-                  />
-                )}
-              </div>
+              {menu}
             </div>
 
             <div className="nb-head">
@@ -813,19 +783,11 @@ export function NotesClient({
         )}
       </main>
 
-      {lockDialog === "set" && (
+      {lockDialog && (
         <LockDialog
-          mode="set"
-          name={openRow?.title?.trim() || UNTITLED}
-          submit={putLock}
-          close={() => setLockDialog(null)}
-        />
-      )}
-      {lockDialog === "remove" && (
-        <LockDialog
-          mode="remove"
-          name={openRow?.title?.trim() || UNTITLED}
-          submit={dropLock}
+          mode={lockDialog}
+          set={putLock}
+          remove={dropLock}
           close={() => setLockDialog(null)}
         />
       )}
@@ -1080,13 +1042,14 @@ const SIZE_LABELS: Record<NoteSize, string> = { s: "Small", m: "Normal", l: "Lar
  * once sets it for everything he owns.
  */
 function PrefsMenu({
-  prefs, setPref, hasLock, lock, unlock, lockNow, close,
+  prefs, setPref, hasLock, lock, change, unlock, lockNow, close,
 }: {
   prefs: NotePrefs;
   setPref: (p: Partial<NotePrefs>) => void | Promise<void>;
-  /** Does the page on screen carry a password of its own? */
+  /** Does this person have a notepad password? (mig 249) */
   hasLock: boolean;
   lock: () => void;
+  change: () => void;
   unlock: () => void;
   lockNow: () => void;
   close: () => void;
@@ -1141,11 +1104,11 @@ function PrefsMenu({
         </span>
       </button>
 
-      {/* Everything above is how the notebook LOOKS, and is his for
-          every page. Everything below is about THIS page, which is a
+      {/* Everything above is how the notebook LOOKS and is his for
+          every page. Everything below is the whole notepad, which is a
           different kind of thing — hence the label, not just a line. */}
       <div className="nb-menu-sep" />
-      <div className="nb-menu-label">This page</div>
+      <div className="nb-menu-label">Your notepad</div>
 
       {hasLock ? (
         <>
@@ -1153,15 +1116,19 @@ function PrefsMenu({
             <span>🔒 Lock it now</span>
             <small>Shut the door again without closing the browser</small>
           </button>
+          <button type="button" className="nb-menu-row" role="menuitem" onClick={change}>
+            <span>🔑 Change the password</span>
+            <small>You will be asked for the current one</small>
+          </button>
           <button type="button" className="nb-menu-row" role="menuitem" onClick={unlock}>
             <span>🗝️ Remove the password</span>
-            <small>Anyone who can open your notepad could read it</small>
+            <small>Anyone at your laptop could then read all of it</small>
           </button>
         </>
       ) : (
         <button type="button" className="nb-menu-row" role="menuitem" onClick={lock}>
-          <span>🔒 Lock this page</span>
-          <small>Set a password for it and everything inside it</small>
+          <span>🔒 Lock the notepad</span>
+          <small>One password for every notebook in it</small>
         </button>
       )}
     </div>
@@ -1169,90 +1136,29 @@ function PrefsMenu({
 }
 
 /**
- * The door.
+ * Setting the notepad password, changing it, or taking it off.
  *
- * Shown in the page pane, not as a modal over the writing, because
- * there is no writing to show: the body of a sealed page never left
- * the server and neither did the names of the pages inside it. This
- * screen genuinely has nothing behind it.
- */
-function LockGate({
-  name, give, cancel,
-}: {
-  name: string;
-  give: (password: string) => Promise<string | null>;
-  cancel: () => void;
-}) {
-  const [pw, setPw] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [why, setWhy] = useState<string | null>(null);
-  const field = useRef<HTMLInputElement>(null);
-
-  // Straight into the box: he came here to type a password, and a
-  // password screen you have to click first is just a wall.
-  useEffect(() => { field.current?.focus(); }, []);
-
-  const go = async () => {
-    if (!pw || busy) return;
-    setBusy(true);
-    setWhy(null);
-    const bad = await give(pw);
-    setBusy(false);
-    if (bad) {
-      setWhy(bad);
-      setPw("");
-      field.current?.focus();
-    }
-  };
-
-  return (
-    <div className="nb-gate">
-      <div className="nb-gate-ico" aria-hidden>🔒</div>
-      <h1>{name}</h1>
-      <p>This notebook is locked. Type its password to open it.</p>
-      <form
-        className="nb-gate-form"
-        onSubmit={(e) => { e.preventDefault(); void go(); }}
-      >
-        <input
-          ref={field}
-          type="password"
-          value={pw}
-          onChange={(e) => { setPw(e.target.value); setWhy(null); }}
-          placeholder="Password"
-          aria-label="Password"
-          autoComplete="off"
-          disabled={busy}
-        />
-        <button type="submit" className="nb-cta" disabled={!pw || busy}>
-          {busy ? "Opening…" : "Open"}
-        </button>
-      </form>
-      {why && <p className="nb-gate-no" role="alert">{why}</p>}
-      <button type="button" className="nb-gate-back" onClick={cancel}>
-        Leave it shut
-      </button>
-    </div>
-  );
-}
-
-/**
- * Setting a password, or taking one off.
+ * Typed twice when setting or changing it, and the CURRENT one is
+ * asked for on a change and on a removal — even though the notepad is
+ * open. The point of a password is that the person at the keyboard
+ * knows the word; "open on this laptop since lunchtime" is not that,
+ * and the dangerous directions are exactly the two that would
+ * otherwise be one click from an unattended screen.
  *
- * Typed twice when setting it, once when removing it. The honest line
- * about what this does and does not protect is in the dialog itself
- * and not in a tooltip: a lock that is quietly weaker than the person
- * believes is worse than no lock, and he is the one deciding what to
- * write behind it.
+ * The honest line about what this does and does not protect is in the
+ * dialog itself and not in a tooltip: a lock that is quietly weaker
+ * than the person believes is worse than no lock, and he is the one
+ * deciding what to write behind it.
  */
 function LockDialog({
-  mode, name, submit, close,
+  mode, set, remove, close,
 }: {
-  mode: "set" | "remove";
-  name: string;
-  submit: (password: string) => Promise<string | null>;
+  mode: "set" | "change" | "remove";
+  set: (password: string, current?: string) => Promise<string | null>;
+  remove: (password: string) => Promise<string | null>;
   close: () => void;
 }) {
+  const [cur, setCur] = useState("");
   const [pw, setPw] = useState("");
   const [again, setAgain] = useState("");
   const [busy, setBusy] = useState(false);
@@ -1262,19 +1168,22 @@ function LockDialog({
 
   useEffect(() => { field.current?.focus(); }, []);
 
-  const setting = mode === "set";
-  const ready = setting ? pw.length >= MIN_LOCK_LENGTH && again.length > 0 : pw.length > 0;
+  const removing = mode === "remove";
+  const changing = mode === "change";
+  const ready = removing
+    ? cur.length > 0
+    : pw.length >= MIN_LOCK_LENGTH && again.length > 0 && (!changing || cur.length > 0);
 
   const go = async () => {
     if (!ready || busy) return;
-    if (setting && pw !== again) {
+    if (!removing && pw !== again) {
       setWhy("Those two do not match.");
       setAgain("");
       return;
     }
     setBusy(true);
     setWhy(null);
-    const bad = await submit(pw);
+    const bad = removing ? await remove(cur) : await set(pw, changing ? cur : undefined);
     setBusy(false);
     if (bad) { setWhy(bad); return; }
     close();
@@ -1283,45 +1192,66 @@ function LockDialog({
   return (
     <div className="nb-modal-wrap">
       <div className="nb-modal" ref={box} role="dialog" aria-modal="true">
-        <h2>{setting ? "Lock this page" : "Remove the password"}</h2>
+        <h2>
+          {removing ? "Remove the password" : changing ? "Change the password" : "Lock the notepad"}
+        </h2>
         <p className="nb-modal-sub">
-          {setting ? (
+          {removing ? (
             <>
-              <strong>{name}</strong> and every page inside it will ask for this
-              password before it opens.
+              Type your password to take it off. After that, anyone at your
+              laptop can read every notebook in here.
+            </>
+          ) : changing ? (
+            <>
+              Your current password, then the new one. The new one opens
+              everything from now on.
             </>
           ) : (
             <>
-              Type the password for <strong>{name}</strong> to take it off. After
-              that, anyone who can open your notepad can read it.
+              Your whole notepad — every notebook and every page in it — will
+              ask for this password before it opens.
             </>
           )}
         </p>
 
         <form onSubmit={(e) => { e.preventDefault(); void go(); }}>
-          <input
-            ref={field}
-            type="password"
-            value={pw}
-            onChange={(e) => { setPw(e.target.value); setWhy(null); }}
-            placeholder={setting ? "New password" : "Password"}
-            aria-label="Password"
-            autoComplete="off"
-            disabled={busy}
-          />
-          {setting && (
+          {(removing || changing) && (
             <input
+              ref={field}
               type="password"
-              value={again}
-              onChange={(e) => { setAgain(e.target.value); setWhy(null); }}
-              placeholder="Type it again"
-              aria-label="Type the password again"
+              value={cur}
+              onChange={(e) => { setCur(e.target.value); setWhy(null); }}
+              placeholder={changing ? "Current password" : "Password"}
+              aria-label="Current password"
               autoComplete="off"
               disabled={busy}
             />
           )}
+          {!removing && (
+            <>
+              <input
+                ref={changing ? undefined : field}
+                type="password"
+                value={pw}
+                onChange={(e) => { setPw(e.target.value); setWhy(null); }}
+                placeholder={changing ? "New password" : "Password"}
+                aria-label="New password"
+                autoComplete="off"
+                disabled={busy}
+              />
+              <input
+                type="password"
+                value={again}
+                onChange={(e) => { setAgain(e.target.value); setWhy(null); }}
+                placeholder="Type it again"
+                aria-label="Type the new password again"
+                autoComplete="off"
+                disabled={busy}
+              />
+            </>
+          )}
 
-          {setting && (
+          {!removing && (
             /* Said plainly, once, where he is making the decision.
                There is no way to send him a new password and nobody
                else can look it up — if he wants it recoverable, the
@@ -1343,10 +1273,10 @@ function LockDialog({
             </button>
             <button
               type="submit"
-              className={`nb-modal-go${setting ? "" : " nb-modal-go--warn"}`}
+              className={`nb-modal-go${removing ? " nb-modal-go--warn" : ""}`}
               disabled={!ready || busy}
             >
-              {busy ? "Working…" : setting ? "Lock it" : "Remove it"}
+              {busy ? "Working…" : removing ? "Remove it" : changing ? "Change it" : "Lock it"}
             </button>
           </div>
         </form>
