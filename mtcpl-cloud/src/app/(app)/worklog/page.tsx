@@ -1,9 +1,12 @@
 // My Day — a personal register of what was worked on, and when (mig 248).
 //
-// Daksh only for now. requireAuth sends everybody else back to their
-// own landing page rather than showing them a door they cannot open.
+// Daksh and Parth. requireAuth sends everybody else back to their own
+// landing page rather than showing them a door they cannot open — and
+// it reads the same list the actions and the pill do, so there is no
+// second place to remember.
 
 import { requireAuth } from "@/lib/auth";
+import { WORKLOG_ROLES } from "@/lib/worklog-access";
 import { loadRecentTitles, loadWorkDays } from "./_data";
 import { isDay, todayIst } from "./_time";
 import { WorkLogClient } from "./worklog-client";
@@ -16,7 +19,7 @@ export default async function WorkLogPage({
 }: {
   searchParams: Promise<{ d?: string }>;
 }) {
-  const { profile } = await requireAuth(["developer"]);
+  const { profile } = await requireAuth(WORKLOG_ROLES);
   const sp = await searchParams;
 
   // A typed-in ?d= is not trusted to be a date, and tomorrow is not a

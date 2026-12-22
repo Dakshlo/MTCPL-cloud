@@ -75,24 +75,31 @@ export function TopbarDiaryBadge({ count, items, canNotes = false, canDay = fals
           boxShadow: "0 12px 40px rgba(15,23,42,0.18), 0 0 0 1px rgba(15,23,42,0.04)",
           maxHeight: "calc(100vh - 84px)", overflowY: "auto", overscrollBehavior: "contain",
         }}>
-          {/* Mig 242 — the pill is the door to two things now, so pressing
-              it offers both before it shows anything. Dev-only while the
-              notepad is being tried out; everyone else sees exactly the
-              dropdown they have always seen. */}
-          {canNotes && (
-            <div style={{ display: "grid", gridTemplateColumns: canDay ? "1fr 1fr 1fr" : "1fr 1fr", gap: 6, padding: "4px 4px 8px", borderBottom: "1px solid rgba(15,23,42,0.08)", marginBottom: 4 }}>
+          {/* Mig 242 — the pill is the door to more than one thing now, so
+              pressing it offers the choice before it shows anything.
+              Somebody with neither extra sees exactly the dropdown they
+              have always seen.
+
+              The row used to hang on canNotes alone, which meant the
+              only way to reach My Day was to also have the Notepad —
+              and Parth, who was given My Day and not the Notepad, got
+              a pill with no door in it. It counts its own tiles now. */}
+          {(canNotes || canDay) && (
+            <div style={{ display: "grid", gridTemplateColumns: `repeat(${1 + (canNotes ? 1 : 0) + (canDay ? 1 : 0)}, 1fr)`, gap: 6, padding: "4px 4px 8px", borderBottom: "1px solid rgba(15,23,42,0.08)", marginBottom: 4 }}>
               <span style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 7, padding: "10px 8px", borderRadius: 10, fontSize: 12, fontWeight: 800, color: "var(--text)", background: "rgba(201,161,74,0.18)", cursor: "default" }}>
                 <span aria-hidden>📒</span> Work Diary
               </span>
-              <Link
-                href="/notes"
-                onClick={() => setOpen(false)}
-                style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 7, padding: "10px 8px", borderRadius: 10, fontSize: 12, fontWeight: 800, color: "var(--text)", background: "rgba(15,23,42,0.06)", textDecoration: "none" }}
-                onMouseEnter={(e) => { e.currentTarget.style.background = "rgba(201,161,74,0.18)"; }}
-                onMouseLeave={(e) => { e.currentTarget.style.background = "rgba(15,23,42,0.06)"; }}
-              >
-                <span aria-hidden>📓</span> Notepad
-              </Link>
+              {canNotes && (
+                <Link
+                  href="/notes"
+                  onClick={() => setOpen(false)}
+                  style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 7, padding: "10px 8px", borderRadius: 10, fontSize: 12, fontWeight: 800, color: "var(--text)", background: "rgba(15,23,42,0.06)", textDecoration: "none" }}
+                  onMouseEnter={(e) => { e.currentTarget.style.background = "rgba(201,161,74,0.18)"; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.background = "rgba(15,23,42,0.06)"; }}
+                >
+                  <span aria-hidden>📓</span> Notepad
+                </Link>
+              )}
               {/* Mig 248 — the third thing behind this pill, and the
                   only private-to-one-person one: your own register of
                   what you worked on and for how long. */}

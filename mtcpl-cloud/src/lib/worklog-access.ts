@@ -1,21 +1,29 @@
-import type { Profile } from "@/lib/types";
+import type { AppRole, Profile } from "@/lib/types";
 
 /**
  * Who has a work register (mig 248).
  *
- * Daksh only, for now — it was asked for as his own, and a register
- * of how somebody spends their hours is not a thing to hand round
- * before its owner has decided it is worth keeping.
+ * Daksh, and Parth Sompura — the carving head, added Dec 2026 on
+ * Naresh's ask. Parth is the only person holding that role, so this
+ * is him and not a department; if a second carving head is ever
+ * appointed they get their own register too, which is the right
+ * answer anyway.
  *
- * ONE function on purpose: the page, every server action and the
- * Work Diary pill ask this same question, so widening it cannot
- * leave one of them behind as the gate somebody forgot.
+ * ONE list on purpose: the page, every server action and the Work
+ * Diary pill all read it, so widening it cannot leave one of them
+ * behind as the gate somebody forgot. The page used to carry its own
+ * hardcoded ["developer"] beside this function — two copies of the
+ * same answer, which is how a widening half-lands.
  *
  * Widening it does not make anybody's day readable by anybody else.
  * Every query filters on owner_id and the table carries RLS with no
  * policies, so a second role here means a second register, not a
- * shared one.
+ * shared one. Naresh cannot read Parth's hours here, and Parth
+ * cannot read Daksh's — if somebody wants the manager's view, that
+ * is a different screen and a deliberate one.
  */
+export const WORKLOG_ROLES: AppRole[] = ["developer", "carving_head"];
+
 export function canUseWorkLog(p: Pick<Profile, "role">): boolean {
-  return p.role === "developer";
+  return (WORKLOG_ROLES as readonly string[]).includes(p.role);
 }
