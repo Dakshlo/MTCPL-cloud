@@ -282,9 +282,20 @@ function Papers({ land, docs, unlocked }: { land: Land; docs: LandDoc[]; unlocke
     });
   };
 
+  // A plot with no scans on it is not locked, whatever the password
+  // says. There is nothing behind the door, and the accountant who is
+  // about to put the first scan there should not need a password to
+  // do it — that was Daksh's ask, Dec 2026. The lock exists to stop
+  // people READING the papers, not to stop them arriving.
+  //
+  // It shuts the moment the first file lands: the upload refreshes
+  // the page, the count is no longer zero, and the next render is the
+  // gate. Which also reads as a confirmation — "15 scans, locked".
+  const open = unlocked || land.doc_count === 0;
+
   // Shut. The rows reached us named and linkless — see land-lock —
   // so there is nothing here to hide, only a door to knock on.
-  if (!unlocked) {
+  if (!open) {
     return (
       <div className="ld-panel">
         <div className="ld-panel-h">Papers {land.doc_count ? `· ${land.doc_count}` : ""}</div>
@@ -297,14 +308,21 @@ function Papers({ land, docs, unlocked }: { land: Land; docs: LandDoc[]; unlocke
     <div className="ld-panel">
       <div className="ld-panel-h">
         <span>Papers {docs.length ? `· ${docs.length}` : ""}</span>
-        <button
-          type="button"
-          className="ld-lock-shut"
-          title="Shut the papers again"
-          onClick={() => void lockLandDocsAction().then(() => router.refresh())}
-        >
-          🔓 Lock
-        </button>
+        {/* Only when they actually hold the unlock. On an empty plot
+            the panel is open because there is nothing in it, and a
+            Lock button there would claim they are carrying something
+            they are not — it clears the cookie for the whole
+            register, not for this plot. */}
+        {unlocked && (
+          <button
+            type="button"
+            className="ld-lock-shut"
+            title="Shut the papers again"
+            onClick={() => void lockLandDocsAction().then(() => router.refresh())}
+          >
+            🔓 Lock
+          </button>
+        )}
       </div>
 
       {/* Its own row. Crammed in beside the heading, the button wrapped
@@ -336,6 +354,7 @@ function Papers({ land, docs, unlocked }: { land: Land; docs: LandDoc[]; unlocke
       {docs.length === 0 ? (
         <div className="ld-empty" style={{ padding: "30px 16px" }}>
           No scans yet. Pick the kind above, then <b>Add scan</b> — or drop files below.
+          {!unlocked && <><br />They lock behind the password as soon as the first one is in.</>}
         </div>
       ) : (
         <div className="ld-gal">
