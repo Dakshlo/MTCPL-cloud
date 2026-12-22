@@ -127,6 +127,39 @@ function groupByOrgDesig<T>(items: T[], getOrg: (t: T) => string | null, getDesi
 
 const caret = (open: boolean, color: string): React.CSSProperties => ({ fontSize: 11, transform: open ? "rotate(90deg)" : "none", transition: "transform .12s", color, display: "inline-block", width: 12 });
 
+/* ── Group bands ──────────────────────────────────────────────────────
+ * Dec 2026 (Daksh): "too much colors. make it more professional and
+ * classic."
+ *
+ * These rows used to wear designationColor() — a stable hue per site
+ * and per designation. Twelve pastels stacked down one table turned a
+ * staff list into a paint chart, and the colour was never carrying any
+ * meaning: the label beside it already said which site and which job.
+ *
+ * So the hierarchy is typographic now, which is what a register should
+ * be. The site is a solid band with one gold rule down its left edge;
+ * the designation is an indented small-caps line on no fill at all, a
+ * caption rather than a block. Two levels, one accent, no rainbow.
+ *
+ * designationColor() itself is untouched — the PF-register Excel still
+ * uses it, where a colour does work (a spreadsheet has no indentation
+ * to lean on), and so do the little legend swatches in the export
+ * pickers, where the swatch IS the key.
+ */
+const ORG_BAND: React.CSSProperties = {
+  padding: "10px 12px", fontSize: 12, fontWeight: 900, letterSpacing: "0.04em",
+  color: "var(--text)", background: "var(--bg)",
+  borderTop: "2px solid var(--border)", borderLeft: "3px solid var(--gold-dark)",
+  borderBottom: "1px solid var(--border)",
+};
+const DESIG_BAND: React.CSSProperties = {
+  padding: "7px 12px", fontSize: 10.5, fontWeight: 800,
+  textTransform: "uppercase", letterSpacing: "0.07em",
+  color: "var(--muted)", background: "transparent",
+  borderBottom: "1px solid var(--border)",
+};
+const bandCount: React.CSSProperties = { fontWeight: 700, color: "var(--muted)" };
+
 /* ═══════════════════ 👥 EMPLOYEES VIEW ═══════════════════ */
 
 export function EmployeesView({ employees, organizations, designations, isBoss, toast }: {
@@ -136,12 +169,16 @@ export function EmployeesView({ employees, organizations, designations, isBoss, 
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [timelineEmp, setTimelineEmp] = useState<SalaryEmployee | null>(null);
   const [q, setQ] = useState("");
-  // Organizations default OPEN; designation subgroups default COLLAPSED. So we
-  // track org COLLAPSES (default open) and designation OPENS (default closed).
+  // BOTH levels default OPEN. They used to open the site and keep every
+  // designation shut, so the page you landed on was a stack of headings
+  // with no people in it — you had to click nine times to see the nine
+  // helpers you came to look at. A list's job is to show the list.
+  // Both sets therefore track what has been COLLAPSED, not what has
+  // been opened.
   const [orgCollapsed, setOrgCollapsed] = useState<Set<string>>(new Set());
-  const [desigOpened, setDesigOpened] = useState<Set<string>>(new Set());
+  const [desigCollapsed, setDesigCollapsed] = useState<Set<string>>(new Set());
   const toggleOrg = (k: string) => setOrgCollapsed((p) => { const n = new Set(p); n.has(k) ? n.delete(k) : n.add(k); return n; });
-  const toggleDesig = (k: string) => setDesigOpened((p) => { const n = new Set(p); n.has(k) ? n.delete(k) : n.add(k); return n; });
+  const toggleDesig = (k: string) => setDesigCollapsed((p) => { const n = new Set(p); n.has(k) ? n.delete(k) : n.add(k); return n; });
 
   const active = employees.filter((e) => e.isActive);
   const monthlyCost = active.reduce((a, e) => a + (e.salaryType === "fixed" ? e.monthlySalary : 0), 0);
@@ -157,8 +194,15 @@ export function EmployeesView({ employees, organizations, designations, isBoss, 
   // EXPANDED out of its designation group (not just its designation surfaced).
   const searching = needle.length > 0;
   const orgOpen = (k: string) => searching || !orgCollapsed.has(k);
-  const desigOpen = (k: string) => searching || desigOpened.has(k);
+  const desigOpen = (k: string) => searching || !desigCollapsed.has(k);
   const { orgGroups, showOrg } = groupByOrgDesig(filtered, (e) => e.organization, (e) => e.designation);
+  // Folding the whole list is now the deliberate act, not the default.
+  const folded = orgCollapsed.size > 0 || desigCollapsed.size > 0;
+  const foldAll = () => {
+    if (folded) { setOrgCollapsed(new Set()); setDesigCollapsed(new Set()); return; }
+    setOrgCollapsed(new Set(orgGroups.map((g) => `o:${g.org}`)));
+    setDesigCollapsed(new Set(orgGroups.flatMap((g) => g.desigGroups.map(([d]) => `o:${g.org}|d:${d}`))));
+  };
 
   return (
     <div>
@@ -177,6 +221,11 @@ export function EmployeesView({ employees, organizations, designations, isBoss, 
       <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginBottom: 12 }}>
         <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search name, phone, account, designation, site…" style={searchInp} />
         {q && <span style={{ fontSize: 12, color: "var(--muted)" }}>{filtered.length} of {employees.length}</span>}
+        {!searching && orgGroups.length > 0 && (
+          <button type="button" onClick={foldAll} style={{ ...btnGhost, padding: "8px 12px", fontSize: 12 }}>
+            {folded ? "Expand all" : "Collapse all"}
+          </button>
+        )}
         <span style={{ marginLeft: "auto", display: "inline-flex", gap: 8 }}>
           <SalaryImportButton />
           <button type="button" onClick={() => setEditEmp("new")} style={btnPrimary}>＋ Add employee</button>
@@ -196,27 +245,25 @@ export function EmployeesView({ employees, organizations, designations, isBoss, 
               </tr></thead>
               <tbody>
                 {orgGroups.map((og) => {
-                  const oc = designationColor(og.org);
                   const orgKey = `o:${og.org}`;
                   const oOpen = orgOpen(orgKey);
                   return (
                   <Fragment key={og.org}>
                     {showOrg && (
                       <tr onClick={() => toggleOrg(orgKey)} style={{ cursor: "pointer" }}>
-                        <td colSpan={6} style={{ padding: "9px 12px", fontSize: 12, fontWeight: 900, letterSpacing: "0.03em", color: oc.fg, background: oc.bg, borderTop: "2px solid var(--border)", borderLeft: `4px solid ${oc.fg}`, borderBottom: "1px solid var(--border)" }}>
-                          <span style={caret(oOpen, oc.fg)}>▶</span> 🏢 {og.org} <span style={{ opacity: 0.7, fontWeight: 700 }}>· {og.count} employee{og.count === 1 ? "" : "s"}</span>
+                        <td colSpan={6} style={ORG_BAND}>
+                          <span style={caret(oOpen, "var(--gold-dark)")}>▶</span> {og.org} <span style={bandCount}>· {og.count} employee{og.count === 1 ? "" : "s"}</span>
                         </td>
                       </tr>
                     )}
                     {oOpen && og.desigGroups.map(([desig, emps]) => {
-                      const dc = designationColor(desig);
                       const dKey = `${orgKey}|d:${desig}`;
                       const dOpen = desigOpen(dKey);
                       return (
                       <Fragment key={desig}>
                         <tr onClick={() => toggleDesig(dKey)} style={{ cursor: "pointer" }}>
-                          <td colSpan={6} style={{ padding: "8px 12px", paddingLeft: showOrg ? 26 : 12, fontSize: 11, fontWeight: 800, textTransform: "uppercase", letterSpacing: "0.06em", color: dc.fg, background: dc.bg, borderLeft: `3px solid ${dc.fg}`, borderBottom: "1px solid var(--border)" }}>
-                            <span style={caret(dOpen, dc.fg)}>▶</span> {desig} <span style={{ opacity: 0.7, fontWeight: 700 }}>· {emps.length}</span>
+                          <td colSpan={6} style={{ ...DESIG_BAND, paddingLeft: showOrg ? 28 : 12 }}>
+                            <span style={caret(dOpen, "currentColor")}>▶</span> {desig} <span style={{ opacity: 0.8 }}>· {emps.length}</span>
                           </td>
                         </tr>
                         {dOpen && emps.map((e) => (
@@ -765,20 +812,19 @@ function PrepareBatchModal({ monthYm, employees, inMonthIds, onClose }: {
           <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 12 }}>
             {orgTree.length === 0 && <span style={{ fontSize: 12.5, color: "var(--muted)" }}>Nobody left to prepare this month.</span>}
             {orgTree.map(({ org, total, desigs }) => {
-              const oc = designationColor(org);
               const keys = desigs.map(([d]) => pairKey(org, d));
               const allOn = keys.every((k) => selKeys.has(k));
               const someOn = keys.some((k) => selKeys.has(k));
               const open = isOpen(`o:${org}`);
               return (
                 <div key={org} style={{ border: "1px solid var(--border)", borderRadius: 10, overflow: "hidden" }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 12px", background: oc.bg, color: oc.fg }}>
-                    <button type="button" onClick={() => toggle(`o:${org}`)} style={{ background: "none", border: "none", cursor: "pointer", color: oc.fg }}><span style={caret(open, oc.fg)}>▶</span></button>
-                    <label style={{ display: "flex", alignItems: "center", gap: 7, cursor: "pointer", fontWeight: 900, fontSize: 12.5 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "9px 12px", background: "var(--bg)", color: "var(--text)", borderLeft: "3px solid var(--gold-dark)", borderBottom: "1px solid var(--border)" }}>
+                    <button type="button" onClick={() => toggle(`o:${org}`)} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--gold-dark)" }}><span style={caret(open, "var(--gold-dark)")}>▶</span></button>
+                    <label style={{ display: "flex", alignItems: "center", gap: 7, cursor: "pointer", fontWeight: 900, fontSize: 12.5, letterSpacing: "0.03em" }}>
                       <input type="checkbox" checked={allOn} ref={(el) => { if (el) el.indeterminate = someOn && !allOn; }} onChange={() => toggleOrgAll(org, desigs)} />
-                      🏢 {org === NO_ORG ? "(No organization)" : org}
+                      {org === NO_ORG ? "(No organization)" : org}
                     </label>
-                    <span style={{ marginLeft: "auto", fontSize: 11, fontWeight: 700, opacity: 0.8 }}>{total}</span>
+                    <span style={{ marginLeft: "auto", fontSize: 11, fontWeight: 700, color: "var(--muted)" }}>{total}</span>
                   </div>
                   {open && (
                     <div style={{ padding: "6px 12px 10px 34px", display: "flex", flexDirection: "column", gap: 3 }}>
@@ -1003,12 +1049,12 @@ export function RecordsView({ employees, paidRows, toast }: { employees: SalaryE
 function RecordSection({ kind, employees, paidRows }: { kind: "paid" | "pf" | "esi"; employees: SalaryEmployee[]; paidRows: PaidRow[] }) {
   const [openEmp, setOpenEmp] = useState<string | null>(null);
   const [q, setQ] = useState("");
-  // Organizations default OPEN; designation subgroups default COLLAPSED (search
-  // force-opens both so the matched employee shows).
+  // Both levels default OPEN, same as the Employees master — see the
+  // note there. Search force-opens both so the matched employee shows.
   const [orgCollapsed, setOrgCollapsed] = useState<Set<string>>(new Set());
-  const [desigOpened, setDesigOpened] = useState<Set<string>>(new Set());
+  const [desigCollapsed, setDesigCollapsed] = useState<Set<string>>(new Set());
   const toggleOrg = (k: string) => setOrgCollapsed((p) => { const n = new Set(p); n.has(k) ? n.delete(k) : n.add(k); return n; });
-  const toggleDesig = (k: string) => setDesigOpened((p) => { const n = new Set(p); n.has(k) ? n.delete(k) : n.add(k); return n; });
+  const toggleDesig = (k: string) => setDesigCollapsed((p) => { const n = new Set(p); n.has(k) ? n.delete(k) : n.add(k); return n; });
 
   const amountOf = (r: PaidRow) => (kind === "paid" ? r.net : kind === "pf" ? r.pfAmount : r.esiAmount);
   const enabledOf = (e: SalaryEmployee) => (kind === "paid" ? true : kind === "pf" ? e.pfEnabled : e.esiEnabled);
@@ -1038,7 +1084,7 @@ function RecordSection({ kind, employees, paidRows }: { kind: "paid" | "pf" | "e
   const { orgGroups, showOrg } = groupByOrgDesig(filtered, (e) => e.organization, (e) => e.designation);
   const searching = needle.length > 0;
   const orgOpen = (k: string) => searching || !orgCollapsed.has(k);
-  const desigOpen = (k: string) => searching || desigOpened.has(k);
+  const desigOpen = (k: string) => searching || !desigCollapsed.has(k);
 
   const groupTotal = (emps: SalaryEmployee[]) => emps.reduce((a, e) => a + (byEmp.get(e.id) ?? []).reduce((s, r) => s + amountOf(r), 0), 0);
 
@@ -1046,13 +1092,15 @@ function RecordSection({ kind, employees, paidRows }: { kind: "paid" | "pf" | "e
     const empRows = (byEmp.get(e.id) ?? []).slice().sort((a, b) => b.month.localeCompare(a.month));
     const total = empRows.reduce((a, r) => a + amountOf(r), 0);
     const isCardOpen = openEmp === e.id;
-    const dc = designationColor(e.designation);
     return (
-      <div key={e.id} style={{ border: "1px solid var(--border)", borderLeft: `3px solid ${dc.fg}`, borderRadius: 12, overflow: "hidden", background: "var(--surface)", boxShadow: "var(--shadow)" }}>
+      // No coloured left rule and no designation chip. Every card in a
+      // group carried the same hue and repeated the heading three
+      // lines above it — a stripe and a tag that said what the caption
+      // had already said.
+      <div key={e.id} style={{ border: "1px solid var(--border)", borderRadius: 12, overflow: "hidden", background: "var(--surface)", boxShadow: "var(--shadow)" }}>
         <button type="button" onClick={() => setOpenEmp(isCardOpen ? null : e.id)} style={{ width: "100%", display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", padding: "12px 14px", background: "var(--bg)", border: "none", cursor: "pointer", textAlign: "left", color: "var(--text)" }}>
-          <span style={caret(isCardOpen, dc.fg)}>▶</span>
+          <span style={caret(isCardOpen, "var(--muted)")}>▶</span>
           <span style={{ fontSize: 14, fontWeight: 800 }}>{e.name}</span>
-          <DesigChip name={e.designation} size="sm" />
           {numOf(e) && <span style={{ fontSize: 11, fontFamily: "ui-monospace, monospace", color: "var(--muted)" }}>{numLabel} {numOf(e)}</span>}
           <span style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)" }}>{empRows.length} month{empRows.length !== 1 ? "s" : ""}</span>
           <span style={{ marginLeft: "auto", fontSize: 14, fontWeight: 800, fontFamily: "ui-monospace, monospace", color: "#15803d" }}>{inr(total)}</span>
@@ -1120,25 +1168,23 @@ function RecordSection({ kind, employees, paidRows }: { kind: "paid" | "pf" | "e
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
           {orgGroups.map((og) => {
-            const oc = designationColor(og.org);
             const oKey = `o:${og.org}`;
             const oOpen = orgOpen(oKey);
             return (
               <div key={og.org} style={{ display: "flex", flexDirection: "column", gap: 9 }}>
                 {showOrg && (
-                  <button type="button" onClick={() => toggleOrg(oKey)} style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 12px", borderRadius: 10, background: oc.bg, color: oc.fg, borderLeft: `4px solid ${oc.fg}`, fontSize: 12, fontWeight: 900, letterSpacing: "0.03em", border: "none", cursor: "pointer", textAlign: "left" }}>
-                    <span style={caret(oOpen, oc.fg)}>▶</span> 🏢 {og.org} <span style={{ opacity: 0.7, fontWeight: 700 }}>· {og.count}</span>
+                  <button type="button" onClick={() => toggleOrg(oKey)} style={{ display: "flex", alignItems: "center", gap: 8, padding: "9px 12px", borderRadius: 10, background: "var(--bg)", color: "var(--text)", border: "1px solid var(--border)", borderLeft: "3px solid var(--gold-dark)", fontSize: 12, fontWeight: 900, letterSpacing: "0.04em", cursor: "pointer", textAlign: "left" }}>
+                    <span style={caret(oOpen, "var(--gold-dark)")}>▶</span> {og.org} <span style={bandCount}>· {og.count}</span>
                     <span style={{ marginLeft: "auto", fontFamily: "ui-monospace, monospace" }}>{inr(groupTotal(og.desigGroups.flatMap(([, e]) => e)))}</span>
                   </button>
                 )}
                 {oOpen && og.desigGroups.map(([desig, emps]) => {
-                  const dc = designationColor(desig);
                   const dKey = `${oKey}|d:${desig}`;
                   const dOpen = desigOpen(dKey);
                   return (
                     <div key={desig} style={{ display: "flex", flexDirection: "column", gap: 8, paddingLeft: showOrg ? 12 : 0 }}>
-                      <button type="button" onClick={() => toggleDesig(dKey)} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, fontWeight: 800, textTransform: "uppercase", letterSpacing: "0.06em", color: dc.fg, background: "none", border: "none", cursor: "pointer", textAlign: "left" }}>
-                        <span style={caret(dOpen, dc.fg)}>▶</span> {desig} <span style={{ opacity: 0.7 }}>· {emps.length}</span>
+                      <button type="button" onClick={() => toggleDesig(dKey)} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 10.5, fontWeight: 800, textTransform: "uppercase", letterSpacing: "0.07em", color: "var(--muted)", background: "none", border: "none", cursor: "pointer", textAlign: "left" }}>
+                        <span style={caret(dOpen, "currentColor")}>▶</span> {desig} <span style={{ opacity: 0.8 }}>· {emps.length}</span>
                         <span style={{ marginLeft: "auto", fontFamily: "ui-monospace, monospace", color: "var(--muted)" }}>{inr(groupTotal(emps))}</span>
                       </button>
                       {dOpen && emps.map(card)}
