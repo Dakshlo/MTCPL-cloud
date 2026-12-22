@@ -14,7 +14,7 @@ export type DiaryBadgeItem = { id: string; activity: string; due: string | null;
 
 const fmtDue = (d: string | null) => (d ? new Date(`${d.slice(0, 10)}T00:00:00+05:30`).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short" }) : "");
 
-export function TopbarDiaryBadge({ count, items, canNotes = false }: { count: number; items: DiaryBadgeItem[]; canNotes?: boolean }) {
+export function TopbarDiaryBadge({ count, items, canNotes = false, canDay = false }: { count: number; items: DiaryBadgeItem[]; canNotes?: boolean; canDay?: boolean }) {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const hasOverdue = items.some((it) => it.overdue);
@@ -80,7 +80,7 @@ export function TopbarDiaryBadge({ count, items, canNotes = false }: { count: nu
               notepad is being tried out; everyone else sees exactly the
               dropdown they have always seen. */}
           {canNotes && (
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, padding: "4px 4px 8px", borderBottom: "1px solid rgba(15,23,42,0.08)", marginBottom: 4 }}>
+            <div style={{ display: "grid", gridTemplateColumns: canDay ? "1fr 1fr 1fr" : "1fr 1fr", gap: 6, padding: "4px 4px 8px", borderBottom: "1px solid rgba(15,23,42,0.08)", marginBottom: 4 }}>
               <span style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 7, padding: "10px 8px", borderRadius: 10, fontSize: 12, fontWeight: 800, color: "var(--text)", background: "rgba(201,161,74,0.18)", cursor: "default" }}>
                 <span aria-hidden>📒</span> Work Diary
               </span>
@@ -93,6 +93,20 @@ export function TopbarDiaryBadge({ count, items, canNotes = false }: { count: nu
               >
                 <span aria-hidden>📓</span> Notepad
               </Link>
+              {/* Mig 248 — the third thing behind this pill, and the
+                  only private-to-one-person one: your own register of
+                  what you worked on and for how long. */}
+              {canDay && (
+                <Link
+                  href="/worklog"
+                  onClick={() => setOpen(false)}
+                  style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 7, padding: "10px 8px", borderRadius: 10, fontSize: 12, fontWeight: 800, color: "var(--text)", background: "rgba(15,23,42,0.06)", textDecoration: "none" }}
+                  onMouseEnter={(e) => { e.currentTarget.style.background = "rgba(201,161,74,0.18)"; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.background = "rgba(15,23,42,0.06)"; }}
+                >
+                  <span aria-hidden>⏱️</span> My Day
+                </Link>
+              )}
             </div>
           )}
           <div style={{ padding: "8px 12px 6px", fontSize: 10, fontWeight: 800, color: "rgba(15,23,42,0.55)", textTransform: "uppercase", letterSpacing: "0.1em", display: "flex", justifyContent: "space-between" }}>
