@@ -35,7 +35,7 @@
 import type { AppRole } from "@/lib/types";
 import { canUseCncTools } from "@/lib/cnc-tool-permissions";
 
-export type Department = "production" | "finance" | "inventory" | "invoicing" | "register" | "maintenance" | "salary" | "vehicles" | "land";
+export type Department = "production" | "finance" | "inventory" | "invoicing" | "register" | "maintenance" | "salary" | "vehicles";
 
 /** Static metadata for the switcher pill row. Order here = order in
  *  the UI. */
@@ -119,20 +119,13 @@ export const DEPARTMENTS: ReadonlyArray<{
     landingHref: "/vehicles",
     tooltip: "Vehicle documents — EMI · insurance · PUC · fitness expiries",
   },
-  {
-    // Mig 247 — Land: the register of the land we own and of where its
-    // papers are. In our hands, or with a bank against a guarantee.
-    // Owner / developer / ACCOUNTANT★ — NOT the plain accountant, which
-    // is the opposite of Vehicles and was asked for that way.
-    id: "land",
-    label: "Land",
-    icon: "🏞️",
-    landingHref: "/land",
-    tooltip: "Land papers — in hand or with a bank, and what they are pledged for",
-  },
 ] as const;
 
-const FINANCE_PREFIXES = ["/accounts"] as const;
+// Dec 2026 — /land sits inside Finance. It had a department of its own
+// for a week; Naresh asked for the tile off, and a route that belongs
+// to no department would default to Production, which is the one room
+// none of Land's four roles stands in.
+const FINANCE_PREFIXES = ["/accounts", "/land"] as const;
 // Mig 227 — /tools (the CNC tool crib) is stock, so it belongs to the
 // Inventory department for highlighting even though it shares no code
 // with the scaffolding module.
@@ -142,7 +135,6 @@ const REGISTER_PREFIXES = ["/activity-register"] as const;
 const MAINTENANCE_PREFIXES = ["/maintenance"] as const;
 const SALARY_PREFIXES = ["/salary"] as const;
 const VEHICLES_PREFIXES = ["/vehicles"] as const;
-const LAND_PREFIXES = ["/land"] as const;
 
 /**
  * Given a request pathname, return which department owns it. Used by
@@ -172,9 +164,6 @@ export function departmentForRoute(pathname: string): Department {
   }
   for (const p of VEHICLES_PREFIXES) {
     if (pathname === p || pathname.startsWith(p + "/")) return "vehicles";
-  }
-  for (const p of LAND_PREFIXES) {
-    if (pathname === p || pathname.startsWith(p + "/")) return "land";
   }
   return "production";
 }
@@ -212,11 +201,11 @@ export function allowedDepartmentsForRole(role: AppRole): Department[] {
   switch (role) {
     case "developer":
     case "owner":
-      return ["production", "finance", "invoicing", "inventory", "register", "maintenance", "salary", "vehicles", "land"];
+      return ["production", "finance", "invoicing", "inventory", "register", "maintenance", "salary", "vehicles"];
     // Mig 058 follow-on (Daksh): ACCOUNTANT★ gets a Finance / Invoicing
     // switcher. Mig 189 — Salary/PF added (they run the bank sheet).
-    // Land was here for a week and is not any more — Daksh narrowed it
-    // to owner + dev. See LAND_ROLES in lib/land-access.
+    // Land is not a tile for anyone, here or above — it is a line at
+    // the foot of Finance's list. See LAND_ROLES in lib/land-access.
     case "accountant_star":
       return ["finance", "invoicing", "salary"];
     // Mig 061 follow-on (Daksh): crosscheck audits both bills

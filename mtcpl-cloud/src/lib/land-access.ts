@@ -1,16 +1,21 @@
 import type { AppRole } from "@/lib/types";
 
 /**
- * Land department access (mig 247, Dec 2026).
+ * Land access (mig 247, Dec 2026).
  *
- * Owner and developer, and nobody else. It was built for owner +
- * ACCOUNTANT★ on the first pass; Daksh narrowed it the same week —
- * "keep land for only dev and owner naresh, from all other drop that".
+ * Owner, developer and BOTH accountants — the plain one and
+ * ACCOUNTANT★. It went out owner + ACCOUNTANT★, was narrowed the same
+ * week to owner + dev ("keep land for only dev and owner naresh"),
+ * and was widened again in Dec 2026: "open that for both accountants".
  *
- * So this is Naresh's and Daksh's. Land papers are not accounts: a
- * registry sitting behind a bank guarantee is not something the
- * final-audit role needs to read to do its job, and the smaller the
- * list the less there is to get wrong.
+ * Nobody else. A land register is a small thing to read and a bad
+ * thing to leave lying open.
+ *
+ * NOT a department any more. It had a tile on the sidebar for a week;
+ * Naresh asked for it off — the papers are looked at a few times a
+ * year and a permanent tile next to Production and Finance said
+ * otherwise. It is a line at the foot of Finance's own list now, which
+ * is also the one room all four of these roles already stand in.
  *
  * One list, imported by every gate — the board, the detail page and
  * each server action. Written out role-by-role in eight places is the
@@ -21,7 +26,7 @@ import type { AppRole } from "@/lib/types";
  * regardless, but it stays listed so this array also reads as "who may
  * use Land".
  */
-export const LAND_ROLES: AppRole[] = ["owner", "developer"];
+export const LAND_ROLES: AppRole[] = ["owner", "developer", "accountant", "accountant_star"];
 
 export function canUseLand(
   p: { role: AppRole } | { role: string } | null | undefined,

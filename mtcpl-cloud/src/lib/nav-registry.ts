@@ -473,24 +473,6 @@ export const navEntries: NavEntry[] = [
     roles: VEHICLES_ROLES,
     department: "vehicles",
   },
-  // ── LAND section (mig 247) — the register of the land we own and of
-  //    where its papers are: in our hands, or with a bank against a
-  //    guarantee. Owner / dev / ACCOUNTANT★ (not the plain accountant).
-  //    One page: the board does the filtering itself, and a second
-  //    sidebar entry per custody state would just duplicate the pills.
-  {
-    type: "divider",
-    label: "LAND",
-    roles: LAND_ROLES,
-    department: "land",
-  },
-  {
-    href: "/land",
-    label: "Land register",
-    icon: "🏞️",
-    roles: LAND_ROLES,
-    department: "land",
-  },
   // ── ACCOUNTS section (Finance department, mig 028 + 037 crosscheck) ──
   {
     type: "divider",
@@ -614,6 +596,31 @@ export const navEntries: NavEntry[] = [
     label: "Reconcile",
     icon: "📒",
     roles: ["developer", "owner", "accountant_star"],
+    department: "finance",
+  },
+  // ── LAND (mig 247) — the register of the land we own and of where
+  //    its papers are: in our hands, or with a bank against a
+  //    guarantee. Owner, dev and both accountants.
+  //
+  //    It had a department tile of its own for a week. Naresh asked for
+  //    it off — the papers get looked at a few times a year, and a tile
+  //    beside Production and Finance claimed otherwise. So it is the
+  //    last line of Finance's list: still one click from anywhere, and
+  //    not the first thing anyone's eye lands on.
+  //
+  //    One page, no sub-entries: the board filters itself, and an entry
+  //    per custody state would just repeat the pills.
+  {
+    type: "divider",
+    label: "LAND",
+    roles: LAND_ROLES,
+    department: "finance",
+  },
+  {
+    href: "/land",
+    label: "Land register",
+    icon: "🏞️",
+    roles: LAND_ROLES,
     department: "finance",
   },
   // ── INVOICING section (Mig 038 → Mig 058 — party → challan →

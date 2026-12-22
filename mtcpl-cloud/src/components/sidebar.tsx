@@ -31,7 +31,6 @@ const DEPT_ACCENTS: Record<Department, string> = {
   maintenance:"#3f8f86",  // teal — machines / upkeep (mig 108–110)
   salary:     "#9c5f6e",  // rosewood — people + payroll (mig 189)
   vehicles:   "#4f6d9c",  // steel blue — fleet + road documents (mig 204)
-  land:       "#6d8f3f",  // olive — earth / the land register (mig 247)
 };
 
 
