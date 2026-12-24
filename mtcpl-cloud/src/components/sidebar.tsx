@@ -101,6 +101,7 @@ export function Sidebar({
   activeDepartment,
   canAssignCarving = false,
   canKeepToolStore = false,
+  canManGate = false,
   cancelledSlabAlert = false,
   approvalCount = 0,
 }: {
@@ -128,6 +129,7 @@ export function Sidebar({
   /** Migration 234 — same idea for the CNC tool store, which belongs
    *  to three named people rather than to a role. */
   canKeepToolStore?: boolean;
+  canManGate?: boolean;
 }) {
   const pathname = usePathname();
   const router = useRouter();
@@ -263,6 +265,7 @@ export function Sidebar({
   const navFlags: Record<NavFlag, boolean> = {
     can_assign_carving: canAssignCarving,
     can_keep_tool_store: canKeepToolStore,
+    can_man_gate: canManGate,
   };
 
   // ...and then to the departments that actually hold a row for THIS

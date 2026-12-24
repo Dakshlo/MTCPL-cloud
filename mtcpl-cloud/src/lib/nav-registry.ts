@@ -17,6 +17,7 @@
 import type { AppRole } from "@/lib/types";
 import { VEHICLES_ROLES } from "@/lib/vehicles-access";
 import { LAND_ROLES } from "@/lib/land-access";
+import { GATE_OFFICE_ROLES } from "@/lib/gate-access";
 import type { Department } from "@/lib/departments";
 import { canViewCncCosts, canViewCutterCosts, canViewVariousCosting } from "@/lib/expenses-permissions";
 import { canSeeMarketNews } from "@/lib/market-news-access";
@@ -25,7 +26,7 @@ import { canUseTender } from "@/app/(app)/reports/temple-pnl/tender-model";
 /** Profile booleans that can open a nav entry on their own. Adding one
  *  here is the whole change — the sidebar and pagesFor() both read the
  *  flag by name off the bag they are handed. */
-export type NavFlag = "can_assign_carving" | "can_keep_tool_store";
+export type NavFlag = "can_assign_carving" | "can_keep_tool_store" | "can_man_gate";
 
 export type NavFlags = Partial<Record<NavFlag, boolean | null>>;
 
@@ -753,6 +754,30 @@ export const navEntries: NavEntry[] = [
     roles: ["developer"],
     requiresFlag: "can_keep_tool_store",
     department: "inventory",
+  },
+  // ── GATE (mig 250) — every challan in and out of the factory gate,
+  //    with the photograph of the paper. Owner, dev, and whoever
+  //    actually stands on the gate, by flag rather than by role: a
+  //    watchman is not a job title in this company and should not be
+  //    handed a department to write down a lorry.
+  //
+  //    Production, because that is where a factory gate is. The page
+  //    itself is a chat with a camera and is meant to be opened from a
+  //    home-screen icon, not from this sidebar — the row is here so the
+  //    office can find it at all.
+  {
+    type: "divider",
+    label: "GATE",
+    roles: GATE_OFFICE_ROLES,
+    department: "production",
+  },
+  {
+    href: "/gate",
+    label: "Gate register",
+    icon: "\u{1F6FB}",
+    roles: GATE_OFFICE_ROLES,
+    requiresFlag: "can_man_gate",
+    department: "production",
   },
 ];
 

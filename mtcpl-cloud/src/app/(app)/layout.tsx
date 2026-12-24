@@ -230,6 +230,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
       const navFlagBag = {
         can_assign_carving: (profile as { can_assign_carving?: boolean | null }).can_assign_carving,
         can_keep_tool_store: profile.can_keep_tool_store,
+        can_man_gate: profile.can_man_gate,
       };
       const permittedDepts = rolePermittedDepartments(profile.role).filter((d) =>
         hasSidebarEntriesIn(d, profile.role, navFlagBag),
@@ -757,6 +758,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
         activeDepartment={effectiveDepartment(profile.role, profile.active_department ?? null)}
         canAssignCarving={profile.can_assign_carving === true}
         canKeepToolStore={profile.can_keep_tool_store === true}
+        canManGate={profile.can_man_gate === true}
         cancelledSlabAlert={templeCancelAlert}
         approvalCount={invoiceApprovalBadge ?? 0}
       />
