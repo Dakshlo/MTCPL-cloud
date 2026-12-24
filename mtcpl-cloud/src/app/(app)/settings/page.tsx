@@ -78,6 +78,8 @@ const UI_ROLES_ALL = [
   { value: "accountant_star",    label: "ACCOUNTANT ★" },
   // Mig 195 — dedicated Employees-department role.
   { value: "employee_register",  label: "EMPLOYEE REGISTER" },
+  // Mig 251 — the man on the factory gate. One screen and no other.
+  { value: "gate_keeper",      label: "GATE KEEPER" },
   // Mig 054 — CNC operational expense entry. Mig 060 widened to
   // cutter expenses too, so the display label is just "EXPENSES
   // ENTRY" now (DB enum stays `cnc_expense_entry`).
@@ -100,6 +102,9 @@ const UI_ROLES_PLANNER = [
   { value: "cutting_operator", label: "CUTTING OPERATOR" },
   { value: "vendor",           label: "CNC OPERATOR" },
   { value: "slab_transfer",    label: "SLAB TRANSFER" },
+  // Mig 251 — a team head hires the watchman, so a team head may set
+  // the role without going through the developer.
+  { value: "gate_keeper",      label: "GATE KEEPER" },
   { value: "tv",               label: "TV DISPLAY" },
 ];
 
@@ -139,6 +144,9 @@ const ROLE_ACCESS: Record<string, string[]> = {
   cnc_expense_entry: ["CNC Expenses"],
   // Mig 195 — Employee-register role: the whole Employees department.
   employee_register: ["Employees", "Pay salary", "Records"],
+  // Mig 251 — one screen, deliberately. No export, no correcting a
+  // past entry; he has ten minutes to take back his own.
+  gate_keeper:      ["Gate register"],
 };
 
 function roleLabel(role: string): string {

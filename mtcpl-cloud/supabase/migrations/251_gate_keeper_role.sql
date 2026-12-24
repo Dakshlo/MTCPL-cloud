@@ -1,0 +1,27 @@
+-- ──────────────────────────────────────────────────────────────────
+-- 251 — the gate_keeper role
+--
+-- Daksh, Dec 2026: "make a new role gate keeper and make all. and give
+-- all thing for him and for his rotate and use disable it he can use
+-- portrait also."
+--
+-- Mig 250 gated /gate on a per-person FLAG, reasoning that a watchman
+-- is not a job title. He has decided otherwise: the man on the gate is
+-- a job, with one screen and nothing else, and that is exactly what a
+-- role is for.
+--
+-- The flag STAYS and is not dropped. The two now answer different
+-- questions:
+--
+--   role = 'gate_keeper'    this is all he does; /gate is his home
+--   can_man_gate = true     somebody with another job who also covers
+--                           the gate — a supervisor, a Sunday stand-in
+--
+-- Either opens the register; neither opens anything else.
+--
+-- ALTER TYPE ... ADD VALUE is deliberately NOT wrapped in a BEGIN here.
+-- Postgres will not let a new enum label be USED in the transaction
+-- that created it, and the grants below read it.
+-- ──────────────────────────────────────────────────────────────────
+
+ALTER TYPE app_role ADD VALUE IF NOT EXISTS 'gate_keeper';

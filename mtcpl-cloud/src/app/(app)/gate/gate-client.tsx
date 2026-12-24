@@ -513,8 +513,11 @@ export function GateClient({
             <div className="gt-empty-h">Nothing has crossed the gate yet</div>
             <div className="gt-empty-p">
               Press <b>Going out</b> or <b>Coming in</b> below, photograph the challan, and it
-              reads the items off the paper for you. The month&rsquo;s Excel then comes out of the
-              ⬇ button on its own.
+              reads the items off the paper for you.
+              {/* The Excel sentence is for the office only — the gate keeper
+                  has no ⬇ button, and pointing him at one he cannot see is
+                  worse than saying nothing. */}
+              {canAudit ? <> The month&rsquo;s Excel then comes out of the ⬇ button on its own.</> : null}
             </div>
           </div>
         ) : (
@@ -545,7 +548,13 @@ export function GateClient({
             if (e.target === e.currentTarget && !busy) closeSheet();
           }}
         >
-          <div className="gt-sheet">
+          {/* data-kbd-off: the app's own on-screen keyboard is built for
+              yard TABLETS typing slab and temple codes, and it fires on any
+              touch screen — so on a phone it slid up over this whole sheet
+              and offered a row of temple shortcuts for a field that wants a
+              jobworker's name. The man at the gate gets his phone's own
+              keyboard, with his own language and autocomplete. */}
+          <div className="gt-sheet" data-kbd-off>
             <div className="gt-sheet-top">
               <div className="gt-sheet-title">
                 {sheet === "out" ? "↗ Something going out" : "↙ Something coming in"}

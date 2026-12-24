@@ -241,6 +241,12 @@ export function allowedDepartmentsForRole(role: AppRole): Department[] {
     // Mig 195 — Employee-register role: ONLY the Employees department.
     case "employee_register":
       return ["salary"];
+    // Mig 251 — the gate keeper gets Production and nothing else, and
+    // inside Production the registry gives him a single row. A factory
+    // gate IS production; giving him a department of his own would put
+    // a tile on a screen that should have no tiles on it at all.
+    case "gate_keeper":
+      return ["production"];
     // Mig 054 — cnc_expense_entry is a production-cost role.
     // CNC machines are part of production; their operating
     // expenses (tools, electricity, labor) are tracked here so

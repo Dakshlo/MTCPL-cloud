@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Suspense } from "react";
 import Link from "next/link";
 import { headers, cookies } from "next/headers";
+import { redirect } from "next/navigation";
 
 import { LogoutButton } from "@/components/logout-button";
 import { NavigationProgress } from "@/components/navigation-progress";
@@ -165,6 +166,26 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   const h = await headers();
   const pathname = h.get("x-pathname") ?? "/";
   const requestDept = departmentForRoute(pathname);
+
+  // ── The gate keeper is confined to the gate (mig 251) ──────────
+  //
+  // requireAuth(roles) bounces a role that is not on a page's list,
+  // but a good number of pages call requireAuth() with NO list and
+  // then quietly `return null` for a role they do not serve. For
+  // everyone else that is harmless — they have a sidebar full of
+  // rooms and no reason to be there. For this role it is a dead end:
+  // I typed /accounts as a gate keeper and got the Finance shell with
+  // an empty page under it and nothing to click back to.
+  //
+  // So one rule here, where every page in the group passes. /profile
+  // stays open because the topbar links to it; everything else goes
+  // home. Scoped to the role, so no other gate in the app changes.
+  if (profile.role === "gate_keeper") {
+    const ok = pathname === "/gate" || pathname.startsWith("/gate/") || pathname.startsWith("/profile");
+    if (!ok) {
+      redirect("/gate");
+    }
+  }
 
   // ── System maintenance gate (migration 031 + 036) ──────────────
   // Two layers: a global flag (legacy from migration 031) AND three
@@ -703,6 +724,16 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
           (the @media query stops matching). True orientation lock
           isn't possible from a regular browser tab — best we can
           do is firmly suggest it. */}
+      {/* Mig 251 — the gate keeper never meets that wall.
+          Daksh: "for his rotate and use disable it he can use portrait
+          also." His phone is in one hand and a challan is in the other;
+          a screen that demands two hands before it will show anything
+          is no use at a gate. /gate carries .allow-portrait of its own,
+          but this covers every OTHER page he can land on — /pending
+          while his account waits, /profile, an error screen — so he
+          never meets the wall anywhere. Scoped to the role, so nobody
+          else's rotate prompt changes. */}
+      {profile.role === "gate_keeper" ? <span className="allow-portrait" hidden /> : null}
       <div className="rotate-prompt" aria-hidden>
         <div className="rotate-prompt-icon" aria-hidden>📱↻</div>
         <div className="rotate-prompt-title">Please rotate your phone</div>
@@ -972,7 +1003,10 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
                   accountant with can_approve_bills → adds Pay Today
                 Roles with zero items get nothing rendered. */}
             {/* Mig 185 — Work Diary (the "kaam ka register") for every user. */}
-            {diaryBadge && <TopbarDiaryBadge count={diaryBadge.count} items={diaryBadge.items} canNotes={canUseNotes(profile)} canDay={canUseWorkLog(profile)} />}
+            {/* Not for the gate keeper (mig 251): the Work Diary is open
+                to everybody, but he is confined to /gate, so the pill would
+                be a button that bounces him straight back. */}
+            {diaryBadge && profile.role !== "gate_keeper" && <TopbarDiaryBadge count={diaryBadge.count} items={diaryBadge.items} canNotes={canUseNotes(profile)} canDay={canUseWorkLog(profile)} />}
             <TopbarTasksBadge items={buildTopbarTaskItems({
               approvalsBadge,
               billsAuditBadge,

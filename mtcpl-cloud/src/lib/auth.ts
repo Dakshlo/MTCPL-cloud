@@ -105,6 +105,9 @@ export function getDefaultRouteForRole(role?: AppRole | null) {
     case "tv":
       // Wall-display kiosk — straight to the carving floor TV view.
       return "/carving/floor?mode=tv";
+    case "gate_keeper":
+      // Mig 251 — the gate register is the whole application for him.
+      return "/gate";
     case "worker":
       return "/pending";
     default:

@@ -38,6 +38,14 @@ export type AppRole =
   // Migration 195 — Employee-register role: full access to the Employees
   // department (salary / PF / ESI / bank sheet), nothing else.
   | "employee_register"
+  // Migration 251 — the man on the factory gate. One screen: /gate,
+  // the challan register. Nothing else in the application, by design.
+  //
+  // Mig 250 had gated the gate on a per-person flag, reasoning that a
+  // watchman is not a job title. Daksh decided otherwise, and he is
+  // right — it IS the job. The flag survives alongside this for the
+  // supervisor who also covers the gate on a Sunday.
+  | "gate_keeper"
   // Migration 041 — Inventory module (Scaffolding v1).
   //
   // storekeeper — the yard employee who manages physical stock.

@@ -32,8 +32,16 @@ type GateProfile = Pick<Profile, "role"> & { can_man_gate?: boolean | null };
  */
 export const GATE_OFFICE_ROLES: AppRole[] = ["developer", "owner"];
 
-/** May this person open the gate register at all? */
+/**
+ * May this person open the gate register at all?
+ *
+ * Three ways in, and no fourth:
+ *   · gate_keeper        it is his whole job (mig 251)
+ *   · can_man_gate       somebody else who covers the gate
+ *   · owner / developer  the office
+ */
 export function canUseGate(p: GateProfile): boolean {
+  if (p.role === "gate_keeper") return true;
   if (p.can_man_gate === true) return true;
   return GATE_OFFICE_ROLES.includes(p.role as AppRole);
 }

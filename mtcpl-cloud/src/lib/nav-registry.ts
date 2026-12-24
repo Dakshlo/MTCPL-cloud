@@ -775,7 +775,11 @@ export const navEntries: NavEntry[] = [
     href: "/gate",
     label: "Gate register",
     icon: "\u{1F6FB}",
-    roles: GATE_OFFICE_ROLES,
+    // gate_keeper (mig 251) spelled out rather than folded into
+    // GATE_OFFICE_ROLES: that array means "the office", and the man on
+    // the gate is the opposite of the office — he may not export the
+    // register or correct last week.
+    roles: [...GATE_OFFICE_ROLES, "gate_keeper"],
     requiresFlag: "can_man_gate",
     department: "production",
   },
