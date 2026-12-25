@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
-import { challanState, itemText, tally, type GateCard, type GateChallan, type GateReturn } from "@/lib/gate";
+import { isOwnCode, challanState, itemText, tally, type GateCard, type GateChallan, type GateReturn } from "@/lib/gate";
 import { cancelChallanAction, confirmReturnAction, undoReturnAction } from "../actions";
 import { ChallanStyles } from "../challan-styles";
 import { STATE_LABEL } from "../state-label";
@@ -111,6 +111,9 @@ export function ChallanDetail({
 
       <div className="gc-card">
         <h2>Items</h2>
+        {!c.left_at && !c.cancelled_at && c.items.some((i) => isOwnCode(i.code)) ? (
+          <div className="gc-note">Write each ITEM code on its piece with a marker before it leaves. The gate copies the code from the piece when it comes back.</div>
+        ) : null}
         <div className="gc-scroll">
           <table className="gc-t">
             <thead>

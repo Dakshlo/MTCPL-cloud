@@ -16,8 +16,9 @@ export const GATE_BUCKET = "gate-challans";
 export type GateDirection = "out" | "in";
 
 export type GateItem = {
-  /** A slab code, copied when the challan was made (mig 253). One code
-   *  is one stone, so a coded line always has quantity 1. */
+  /** A slab code, copied when the challan was made (mig 253), or our own
+   *  ITEM number for a piece that had none (254). One code is one piece,
+   *  so a coded line always has quantity 1. */
   code?: string;
   name: string;
   qty: number | null;
@@ -133,6 +134,18 @@ export type GateReturn = {
   by_slip: boolean;
   created_at: string;
 };
+
+/** A piece we numbered ourselves, not a slab (mig 254). */
+export const isOwnCode = (code: string | undefined) => !!code?.startsWith("ITEM-");
+
+/** Things counted one by one get a code each. Weights and bags do not:
+ *  there is no single piece to write a code on. */
+export const isPieces = (it: Pick<GateItem, "code" | "unit" | "qty">) =>
+  !it.code && /^(nos?|pcs?|pieces?)?\.?$/i.test((it.unit ?? "").trim())
+  && it.qty !== null && it.qty > 0 && Number.isInteger(it.qty);
+
+/** Lines on one challan, each coded piece being a line. */
+export const MAX_LINES = 100;
 
 /** "ROHTAK-0566-19 JALI", or "10 Plate" when it has no code. */
 export const itemText = (it: GateItem, qty = it.qty) => (it.code ? `${it.code} ${it.name}` : `${qty} ${it.name}`);

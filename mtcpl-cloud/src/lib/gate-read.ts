@@ -101,9 +101,10 @@ Report only what is on the paper.
 - Stone codes: an entry slip is a form with one line of small boxes per
   code, one character to a box, or just a scrap of paper with codes
   written on it. The dashes may be written, left as an empty box, or
-  missing altogether; box borders are not dashes and not the digit 1. A code is a temple
-  name of up to 6 letters, then 4 digits, then usually 1 or 2 more
-  digits: ROHTAK-0566-19. The temple name may be left out: 0566-19.
+  missing altogether; box borders are not dashes and not the digit 1.
+  A code is a temple name of up to 6 letters, then 4 digits, then
+  usually 1 or 2 more digits: ROHTAK-0566-19. Or it is the word ITEM
+  and 4 or 5 digits: ITEM-5001. The word may be left out: 0566-19, 5001.
   Put every handwritten one in "written_codes" and nowhere else; a slip
   has no "items". Skip anything printed and any code struck out.
   The writer may not be used to writing. Report the characters you see,
@@ -357,7 +358,7 @@ export async function readMovement(id: string): Promise<void> {
         const plain = ch.items.filter((i) => !i.code).length;
         if (blank && read) problems.push(`${blank} of ${plain} items have no tick on the paper`);
         if (read && plain < ch.items.length && !ticked && !written.length) {
-          problems.push("No stone is ticked and no code is written");
+          problems.push("No piece is ticked and no code is written");
         }
       }
     } else if (read && !written.length) {

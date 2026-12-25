@@ -88,7 +88,7 @@ export function GateEditSheet({ card, onClose, onSaved }: { card: GateCard; onCl
         <div className="gt-sheet-body">
           {entry && (byStone || outside === null || outside.length > 0) ? (
             <div className="gt-f">
-              <span className="gt-l">Stones that came back</span>
+              <span className="gt-l">Pieces that came back</span>
               {card.photos.length ? (
                 <div className="gt-shots">
                   {card.photos.map((p) => p.url ? (

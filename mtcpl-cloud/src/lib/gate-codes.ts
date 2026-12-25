@@ -35,6 +35,8 @@ export function parseCode(raw: string): { prefix: string; nums: number[]; digits
     .toUpperCase()
     // Devanagari digits, in case.
     .replace(/[\u0966-\u096F]/g, (d) => String(d.charCodeAt(0) - 0x0966))
+    // A 1 or 0 that opens a word is a letter: 1TEM-5001, 0M-0004.
+    .replace(/^\s*[1|](?=[A-Z])/, "I").replace(/^\s*0(?=[A-Z])/, "O")
     // A letter O, I or L where the number begins is a digit. Not after a
     // letter: PALI0001 is PALI.
     .replace(/(?<![A-Z])[OQIL|]+(?=\d)/g, (m) => m.replace(/[OQ]/g, "0").replace(/[IL|]/g, "1"));

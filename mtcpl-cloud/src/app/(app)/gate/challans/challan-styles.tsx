@@ -48,6 +48,8 @@ export function ChallanStyles() {
 .gc-f { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .gc-l { font-size: 12.5px; font-weight: 700; color: var(--muted); }
 .gc-item { display: grid; grid-template-columns: 24px minmax(0, 1fr) 92px 92px minmax(0, .6fr) 32px; gap: 8px; align-items: center; margin-bottom: 8px; }
+.gc-note { margin-bottom: 12px; padding: 10px 13px; border-radius: 9px; background: var(--warning-bg); border: 1px solid var(--warning); font-size: 13.5px; font-weight: 600; line-height: 1.5; }
+.gc-code-hint { grid-column: 2 / -1; margin-top: -3px; }
 .gc-item-n { color: var(--muted); font-size: 13px; text-align: right; }
 .gc-x { background: none; border: none; color: var(--muted); font-size: 20px; cursor: pointer; line-height: 1; }
 .gc-code { font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -84,6 +86,7 @@ export function ChallanStyles() {
   .gc-found-row { grid-template-columns: minmax(0, 1fr) auto; }
   .gc-found-row .gc-stone-n { grid-column: 1; grid-row: 2; }
   .gc-item .gc-size { grid-column: 2 / 5; grid-row: 2; }
+  .gc-item .gc-code-hint { grid-row: 3; }
 }
 `}</style>
   );

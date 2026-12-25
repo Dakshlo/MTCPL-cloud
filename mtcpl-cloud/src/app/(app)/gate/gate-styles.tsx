@@ -289,7 +289,10 @@ export function GateStyles() {
 .gt-go--out, .gt-send--out { background: var(--out); color: #fff; }
 .gt-go--in, .gt .gt-send--in { background: var(--in); color: #fff; }
 
-.gt-tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.gt-tiles { display: grid; grid-template-columns: 1fr; gap: 12px; }
+.gt-tiles--two { grid-template-columns: 1fr 1fr; }
+/* The step that is waiting for him. */
+.gt-tiles .gt-tile:not(.gt-tile--on) { border-color: var(--gold); }
 .gt-tile {
   position: relative; height: min(230px, 38dvh); border-radius: 16px; overflow: hidden;
   border: 2px dashed var(--border); background: var(--bg);

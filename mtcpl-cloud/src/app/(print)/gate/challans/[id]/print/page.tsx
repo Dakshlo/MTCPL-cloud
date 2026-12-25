@@ -33,7 +33,7 @@ export default async function PrintGateChallan({ params }: { params: Promise<{ i
 
   const copy = (travels: boolean) => {
     const boxes = travels && c.returnable;
-    // One code is one stone: back or broken, there is nothing to count.
+    // One code is one piece: back or broken, there is nothing to count.
     const coded = c.items.every((i) => i.code);
     return (
       <section className="sheet">
@@ -86,11 +86,12 @@ export default async function PrintGateChallan({ params }: { params: Promise<{ i
         {boxes ? (
           <div className="how">
             {coded ? (
-              <><b>When the stones come back:</b> tick <b>Back</b> on this paper, or write their codes on an entry slip.
-              Stones that come later without this paper only need the slip.</>
+              <><b>When the pieces come back:</b> tick <b>Back</b> on this paper, or write their codes on an entry slip.
+              Pieces that come later without this paper only need the slip.</>
             ) : (
               <><b>When the goods come back:</b> tick <b>All back</b> if every piece of that line returned. If not, write how many
-              came back, how many are broken and how many are missing. On a second trip, write the new total.</>
+              came back, how many are broken and how many are missing. On a second trip, write the new total.
+              {c.items.some((i) => i.code) ? " Pieces with a code can also be written on an entry slip." : null}</>
             )}
           </div>
         ) : null}

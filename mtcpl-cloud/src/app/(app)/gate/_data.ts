@@ -2,7 +2,7 @@ import "server-only";
 
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import {
-  GATE_BUCKET, readItems,
+  GATE_BUCKET, isOwnCode, readItems,
   type GateCard, type GateChallan, type GateReturn, type GateRow,
 } from "@/lib/gate";
 
@@ -220,7 +220,7 @@ export async function loadSuggestions(): Promise<{ parties: PartyBook; items: st
     const k = r.party.trim().toLowerCase();
     if (!parties.has(k)) parties.set(k, { name: r.party, phone: r.party_phone, address: r.party_address });
     for (const it of readItems(r.items)) {
-      if (it.code) continue;
+      if (it.code && !isOwnCode(it.code)) continue;
       if (!items.has(it.name.toLowerCase())) items.set(it.name.toLowerCase(), it.name);
     }
   }

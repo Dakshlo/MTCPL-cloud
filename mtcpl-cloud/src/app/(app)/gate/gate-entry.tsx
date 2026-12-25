@@ -32,7 +32,7 @@ function chipOf(c: GateCard): Chip | null {
   if (c.problems.length) return { tone: "warn", text: "Check" };
   if (c.direction === "in") {
     const n = c.slip?.filter((l) => l.state === "back").length ?? 0;
-    return n ? { tone: "ok", text: `${n} ${n === 1 ? "stone" : "stones"} back` } : null;
+    return n ? { tone: "ok", text: `${n} ${n === 1 ? "piece" : "pieces"} back` } : null;
   }
   if (!c.closed_at) {
     const d = Math.floor((Date.now() - Date.parse(c.moved_at)) / 86_400_000);

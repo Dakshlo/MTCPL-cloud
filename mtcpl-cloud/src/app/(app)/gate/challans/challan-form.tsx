@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
-import type { GateChallan, GateItem } from "@/lib/gate";
+import { isPieces, type GateChallan, type GateItem } from "@/lib/gate";
 import type { PartyBook } from "../_data";
 import { saveChallanAction } from "./actions";
 import { StonePicker } from "./stone-picker";
@@ -26,11 +26,14 @@ export function ChallanForm({
     note: challan?.note ?? "",
   });
   const [items, setItems] = useState<GateItem[]>(challan?.items ?? []);
+  const [mine] = useState(() => (challan?.items ?? []).flatMap((i) => i.code ?? []));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
   const set = (p: Partial<typeof f>) => setF((x) => ({ ...x, ...p }));
   const setItem = (i: number, p: Partial<GateItem>) => setItems((l) => l.map((x, k) => (k === i ? { ...x, ...p } : x)));
+
+  const count = items.reduce((n, i) => n + (isPieces(i) ? i.qty! : 1), 0);
 
   const pickParty = (name: string) => {
     const hit = parties.find((p) => p.name.toLowerCase() === name.trim().toLowerCase());
@@ -78,9 +81,10 @@ export function ChallanForm({
       </div>
 
       <div className="gc-card">
-        <h2>What is going out{items.length ? ` (${items.length})` : ""}</h2>
+        <h2>What is going out{count ? ` (${count})` : ""}</h2>
         <StonePicker
           chosen={items.filter((i) => i.code).map((i) => i.code!)}
+          mine={mine}
           onAdd={(list) => setItems((l) => [
             ...l, ...list.map((s) => ({ code: s.code, name: s.name, qty: 1, unit: "nos", remark: s.size })),
           ])}
@@ -103,6 +107,13 @@ export function ChallanForm({
             <input className="gc-size" aria-label={`Size or remark ${i + 1}`} placeholder="Size / remark" value={it.remark ?? ""} onChange={(e) => setItem(i, { remark: e.target.value })} />
             <button type="button" className="gc-x" aria-label={`Remove item ${i + 1}`}
               onClick={() => setItems((l) => l.filter((_, k) => k !== i))}>×</button>
+            {it.name.trim() && it.qty ? (
+              <span className="gc-hint gc-code-hint">
+                {!isPieces(it) ? "Counted by amount, so no code is made."
+                  : it.qty === 1 ? "Gets its own code when you save."
+                  : `${it.qty} pieces, so ${it.qty} codes are made when you save.`}
+              </span>
+            ) : null}
           </div>
         ))}
         <button type="button" className="gc-btn" onClick={() => setItems((l) => [...l, blank()])}>＋ Add something without a code</button>

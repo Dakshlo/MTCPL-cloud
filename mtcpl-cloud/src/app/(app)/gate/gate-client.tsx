@@ -183,8 +183,9 @@ export function GateClient({
     setErr(null);
   }, []);
 
+  const hasList = shots.some((s) => s.kind === "challan");
   const send = useCallback(async () => {
-    if (!sheet || !shots.length || busy) return;
+    if (!sheet || !hasList || busy) return;
     setBusy(true);
     setErr(null);
     try {
@@ -224,7 +225,7 @@ export function GateClient({
     } finally {
       setBusy(false);
     }
-  }, [sheet, shots, qr, busy, upload, closeSheet, router]);
+  }, [sheet, shots, hasList, qr, busy, upload, closeSheet, router]);
 
   // ── The feed's own buttons ──────────────────────────────────────
   const run = useCallback(
@@ -300,11 +301,15 @@ export function GateClient({
     );
   };
 
+  // The camera waits to be asked. Daksh, Dec 2026: "the camera instantly
+  // opens; the screen should show upload list, then item image if list
+  // image is uploaded." So it is two steps, and the second appears only
+  // when the first is done.
   const go = (d: GateDirection) => {
     setSheet(d);
     setErr(null);
-    challanCam.current?.click();
   };
+  const twoSteps = hasList || shots.some((s) => s.kind === "goods");
   const goBtn = (d: GateDirection) => (
     <button key={d} type="button" className={`gt-go gt-go--${d}`} onClick={() => go(d)}>
       <Icon name={d} size={24} />
@@ -324,8 +329,6 @@ export function GateClient({
     <div className={`gt allow-portrait ${canAudit ? "gt--office" : "gt--keeper"}`}>
       <GateStyles />
 
-      {/* Always mounted, so pressing Exit can open the camera straight
-          away: a phone only allows that inside the press itself. */}
       <input ref={challanCam} type="file" accept="image/*" capture="environment" hidden
         onChange={(e) => onPhotos("challan", e.currentTarget)} />
       <input ref={goodsCam} type="file" accept="image/*" capture="environment" hidden
@@ -417,17 +420,17 @@ export function GateClient({
               <button type="button" className="gt-icon" aria-label="Close" onClick={closeSheet} disabled={busy}><Icon name="close" /></button>
             </div>
             <div className="gt-sheet-body">
-              <div className="gt-tiles">
+              <div className={`gt-tiles${twoSteps ? " gt-tiles--two" : ""}`}>
                 {sheet === "out"
-                  ? tile("challan", "paper", "Challan", "चालान की फोटो")
-                  : tile("challan", "pen", "Code paper", "कोड की पर्ची")}
-                {tile("goods", "box", "Item", "सामान की फोटो")}
+                  ? tile("challan", "paper", "List photo", "चालान की फोटो")
+                  : tile("challan", "pen", "List photo", "कोड की पर्ची की फोटो")}
+                {twoSteps ? tile("goods", "box", "Item photo", "सामान की फोटो") : null}
               </div>
               {qr ? <div className="gt-qr"><Icon name="check" size={16} /> {qr}</div> : null}
               {err ? <div className="gt-err">{err}</div> : null}
             </div>
             <div className="gt-sheet-foot">
-              <button type="button" className={`gt-send gt-send--${sheet}`} onClick={send} disabled={busy || !shots.length}>
+              <button type="button" className={`gt-send gt-send--${sheet}`} onClick={send} disabled={busy || !hasList}>
                 {busy ? "Sending…" : "Send · भेजें"}
               </button>
             </div>

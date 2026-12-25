@@ -10,7 +10,7 @@ import { requireAuth } from "@/lib/auth";
 import { logAudit } from "@/lib/audit";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { canAuditGate } from "@/lib/gate-access";
-import { readItems, type GateCount } from "@/lib/gate";
+import { isOwnCode, isPieces, MAX_LINES, readItems, type GateCount } from "@/lib/gate";
 import { codesOutside } from "@/lib/gate-read";
 import { saveGateAlertNumbers } from "@/lib/wa-gate-alert";
 
@@ -33,6 +33,7 @@ type SlabRow = {
   id: string; label: string | null; status: string;
   length_ft: number | null; width_ft: number | null; thickness_ft: number | null;
 };
+type OwnRow = { code: string; name: string; remark: string | null };
 /** Cut, and still ours. Only a stone that exists can go on a lorry. */
 const HERE: Record<string, string> = {
   cut_done: "Cut", carving_assigned: "Carving", carving_in_progress: "Carving", completed: "Ready",
@@ -64,24 +65,34 @@ export async function searchStonesAction(q: string): Promise<Res<{ stones: Stone
     const list = Object.keys(HERE);
     return (here ? s.in("status", list) : s.not("status", "in", `(${list.join(",")})`)).order("id").limit(LIMIT + 1);
   };
-  const [a, b, out] = await Promise.all([find(true), find(false), codesOutside(admin)]);
-  if (a.error || b.error) return { ok: false, error: (a.error ?? b.error)!.message };
+  // Pieces we numbered ourselves: the same one goes out again by the same code.
+  let own = admin.from("gate_items").select("code, name, remark");
+  for (const w of words) own = own.or(`code.ilike.%${w}%,name.ilike.%${w}%,remark.ilike.%${w}%`);
+  const [a, b, mine, out] = await Promise.all([
+    find(true), find(false), own.order("n", { ascending: false }).limit(LIMIT + 1), codesOutside(admin),
+  ]);
+  const failed = a.error ?? b.error ?? mine.error;
+  if (failed) return { ok: false, error: failed.message };
   const on = new Map(out.map((o) => [o.code, o]));
   const here = (a.data ?? []) as unknown as SlabRow[];
   // Stones that cannot go are shown only when few match, to answer
   // "why can I not find it?" without burying the ones that can.
   const away = here.length < 10 ? ((b.data ?? []) as unknown as SlabRow[]).slice(0, 10) : [];
+  const items = (mine.data ?? []) as unknown as OwnRow[];
   const nat = (x: SlabRow, y: SlabRow) => x.id.localeCompare(y.id, "en", { numeric: true });
   return {
     ok: true,
-    more: here.length > LIMIT,
-    stones: [...here.slice(0, LIMIT).sort(nat), ...away.sort(nat)].map((s) => {
+    more: here.length > LIMIT || items.length > LIMIT,
+    stones: [...items.slice(0, LIMIT).map((s) => {
+      const o = on.get(s.code);
+      return { code: s.code, name: s.name, size: s.remark, stage: "Item", why: o ? `on ${o.challan_no}, ${o.party}` : null };
+    }), ...[...here.slice(0, LIMIT).sort(nat), ...away.sort(nat)].map((s) => {
       const o = on.get(s.id);
       return {
         code: s.id, name: s.label?.trim() || "Slab", size: sizeOf(s), stage: HERE[s.status] ?? "",
         why: o ? `on ${o.challan_no}, ${o.party}` : HERE[s.status] ? null : (AWAY[s.status] ?? s.status),
       };
-    }),
+    })],
   };
 }
 
@@ -107,20 +118,37 @@ export async function saveChallanAction(input: ChallanInput): Promise<Res<{ id: 
   if (!party) return { ok: false, error: "Write the vendor's name." };
   const items = readItems(input.items);
   if (!items.length) return { ok: false, error: "Add at least one item." };
-  if (items.length > 60) return { ok: false, error: "Sixty items at most on one challan." };
   // Without a quantity there is nothing to subtract a return from.
   const bad = items.find((i) => i.qty === null || i.qty <= 0);
   if (bad) return { ok: false, error: `How many "${bad.name}"?` };
 
   const admin = createAdminSupabaseClient();
+  // Ten identical pieces are ten lines, and the database gives each its
+  // own code as the challan is saved (mig 254).
+  const lines = items.reduce((n, i) => n + (isPieces(i) ? i.qty! : 1), 0);
+  if (lines > MAX_LINES) {
+    return { ok: false, error: `${lines} pieces need ${lines} codes. ${MAX_LINES} at most on one challan: split it, or send small things as "1 box".` };
+  }
   const codes = items.map((i) => i.code).filter((c): c is string => !!c);
-  if (codes.length) {
+  const ownCodes = codes.filter(isOwnCode);
+  if (ownCodes.length) {
+    const { data, error } = await admin.from("gate_items").select("code, name, remark").in("code", ownCodes);
+    if (error) return { ok: false, error: error.message };
+    const found = new Map((data as unknown as OwnRow[]).map((s) => [s.code, s]));
+    for (const it of items) {
+      if (!isOwnCode(it.code)) continue;
+      const s = found.get(it.code!);
+      if (!s) return { ok: false, error: `${it.code} is not an item code in the system.` };
+      Object.assign(it, { name: s.name, qty: 1, unit: "nos", remark: s.remark });
+    }
+  }
+  if (codes.length > ownCodes.length) {
     // Name and size come from the slab itself, never from the browser.
     const { data, error } = await admin.from("slab_requirements").select(STONE_COLS).in("id", codes);
     if (error) return { ok: false, error: error.message };
     const found = new Map((data as unknown as SlabRow[]).map((s) => [s.id, s]));
     for (const it of items) {
-      if (!it.code) continue;
+      if (!it.code || isOwnCode(it.code)) continue;
       const s = found.get(it.code);
       if (!s) return { ok: false, error: `${it.code} is not a slab code in the system.` };
       if (!HERE[s.status]) return { ok: false, error: `${s.id} is ${AWAY[s.status] ?? s.status}.` };
@@ -138,7 +166,9 @@ export async function saveChallanAction(input: ChallanInput): Promise<Res<{ id: 
     expected_back:
       input.returnable !== false && /^\d{4}-\d{2}-\d{2}$/.test(input.expected_back) ? input.expected_back : null,
     note: t(input.note, 1000),
-    items: items.map((i) => ({ ...i, qty: Math.round((i.qty as number) * 1000) / 1000 })),
+    items: items.flatMap((i) => isPieces(i)
+      ? Array.from({ length: i.qty! }, () => ({ ...i, qty: 1, unit: "nos", make: true }))
+      : [{ ...i, qty: Math.round((i.qty as number) * 1000) / 1000 }]),
   };
 
   if (input.id) {
