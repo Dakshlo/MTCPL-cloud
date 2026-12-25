@@ -11,6 +11,7 @@ import { logAudit } from "@/lib/audit";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { canAuditGate } from "@/lib/gate-access";
 import { readItems, type GateCount } from "@/lib/gate";
+import { codesOutside } from "@/lib/gate-read";
 import { saveGateAlertNumbers } from "@/lib/wa-gate-alert";
 
 type Res<T = object> = ({ ok: true } & T) | { ok: false; error: string };
@@ -26,6 +27,64 @@ function refresh() {
   revalidatePath("/gate/challans", "layout");
 }
 
+// ── Slab codes: READ only. Nothing in this module writes a slab. ──
+const STONE_COLS = "id, label, length_ft, width_ft, thickness_ft, status";
+type SlabRow = {
+  id: string; label: string | null; status: string;
+  length_ft: number | null; width_ft: number | null; thickness_ft: number | null;
+};
+/** Cut, and still ours. Only a stone that exists can go on a lorry. */
+const HERE: Record<string, string> = {
+  cut_done: "Cut", carving_assigned: "Carving", carving_in_progress: "Carving", completed: "Ready",
+};
+const AWAY: Record<string, string> = {
+  open: "not cut yet", planned: "not cut yet", dispatched: "already dispatched",
+  rejected: "rejected", cancelled: "cancelled",
+};
+const sizeOf = (s: SlabRow) => {
+  const d = [s.length_ft, s.width_ft, s.thickness_ft].map(Number).filter((n) => n > 0);
+  return d.length === 3 ? d.join("x") : null;
+};
+
+/** `why`: set when the stone cannot be put on a challan. */
+export type Stone = { code: string; name: string; size: string | null; stage: string; why: string | null };
+
+/** Find stones by code or by name. Numbers alone work: "0566-19". */
+export async function searchStonesAction(q: string): Promise<Res<{ stones: Stone[]; more: boolean }>> {
+  const me = await office();
+  if (!me) return NOT_ALLOWED;
+  const words = String(q ?? "").toUpperCase().replace(/[^A-Z0-9 -]/g, " ").split(/\s+/).filter(Boolean).slice(0, 4);
+  if (words.join("").length < 2) return { ok: true, stones: [], more: false };
+  const LIMIT = 60;
+  const admin = createAdminSupabaseClient();
+  const find = (here: boolean) => {
+    let s = admin.from("slab_requirements").select(STONE_COLS);
+    // Every word must be somewhere: "ROHTAK JALI", "0566 JALI".
+    for (const w of words) s = s.or(`id.ilike.%${w}%,label.ilike.%${w}%`);
+    const list = Object.keys(HERE);
+    return (here ? s.in("status", list) : s.not("status", "in", `(${list.join(",")})`)).order("id").limit(LIMIT + 1);
+  };
+  const [a, b, out] = await Promise.all([find(true), find(false), codesOutside(admin)]);
+  if (a.error || b.error) return { ok: false, error: (a.error ?? b.error)!.message };
+  const on = new Map(out.map((o) => [o.code, o]));
+  const here = (a.data ?? []) as unknown as SlabRow[];
+  // Stones that cannot go are shown only when few match, to answer
+  // "why can I not find it?" without burying the ones that can.
+  const away = here.length < 10 ? ((b.data ?? []) as unknown as SlabRow[]).slice(0, 10) : [];
+  const nat = (x: SlabRow, y: SlabRow) => x.id.localeCompare(y.id, "en", { numeric: true });
+  return {
+    ok: true,
+    more: here.length > LIMIT,
+    stones: [...here.slice(0, LIMIT).sort(nat), ...away.sort(nat)].map((s) => {
+      const o = on.get(s.id);
+      return {
+        code: s.id, name: s.label?.trim() || "Slab", size: sizeOf(s), stage: HERE[s.status] ?? "",
+        why: o ? `on ${o.challan_no}, ${o.party}` : HERE[s.status] ? null : (AWAY[s.status] ?? s.status),
+      };
+    }),
+  };
+}
+
 export type ChallanInput = {
   id?: string;
   party: string;
@@ -36,7 +95,7 @@ export type ChallanInput = {
   returnable: boolean;
   expected_back: string;
   note: string;
-  items: { name: string; qty: number | null; unit: string | null; remark?: string | null }[];
+  items: { code?: string; name: string; qty: number | null; unit: string | null; remark?: string | null }[];
 };
 
 export async function saveChallanAction(input: ChallanInput): Promise<Res<{ id: string }>> {
@@ -53,6 +112,22 @@ export async function saveChallanAction(input: ChallanInput): Promise<Res<{ id: 
   const bad = items.find((i) => i.qty === null || i.qty <= 0);
   if (bad) return { ok: false, error: `How many "${bad.name}"?` };
 
+  const admin = createAdminSupabaseClient();
+  const codes = items.map((i) => i.code).filter((c): c is string => !!c);
+  if (codes.length) {
+    // Name and size come from the slab itself, never from the browser.
+    const { data, error } = await admin.from("slab_requirements").select(STONE_COLS).in("id", codes);
+    if (error) return { ok: false, error: error.message };
+    const found = new Map((data as unknown as SlabRow[]).map((s) => [s.id, s]));
+    for (const it of items) {
+      if (!it.code) continue;
+      const s = found.get(it.code);
+      if (!s) return { ok: false, error: `${it.code} is not a slab code in the system.` };
+      if (!HERE[s.status]) return { ok: false, error: `${s.id} is ${AWAY[s.status] ?? s.status}.` };
+      Object.assign(it, { name: s.label?.trim() || "Slab", qty: 1, unit: "nos", remark: sizeOf(s) });
+    }
+  }
+
   const row = {
     party,
     party_phone: t(input.party_phone, 30),
@@ -65,7 +140,6 @@ export async function saveChallanAction(input: ChallanInput): Promise<Res<{ id: 
     note: t(input.note, 1000),
     items: items.map((i) => ({ ...i, qty: Math.round((i.qty as number) * 1000) / 1000 })),
   };
-  const admin = createAdminSupabaseClient();
 
   if (input.id) {
     // Conditional on not having left: once the goods are outside, the

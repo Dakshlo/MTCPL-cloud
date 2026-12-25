@@ -339,13 +339,22 @@ export function GateClient({
                         <div className="gt-items">
                           {c.items.map((it, i) => (
                             <div key={i} className="gt-item">
-                              <span className="gt-item-q">{it.qty ?? "—"}{it.unit ? ` ${it.unit}` : ""}</span>
+                              <span className="gt-item-q">{it.code ?? `${it.qty ?? "—"}${it.unit ? ` ${it.unit}` : ""}`}</span>
                               <span className="gt-item-n">
                                 {it.name}
                                 {it.remark ? <span className="gt-item-r"> · {it.remark}</span> : null}
                               </span>
                             </div>
                           ))}
+                        </div>
+                      ) : null}
+                      {/* A tick and a question mark: readable without reading. */}
+                      {c.slip?.length ? (
+                        <div className="gt-score">
+                          <span className="gt-score-ok">✓ {c.slip.filter((l) => l.state === "back").length}</span>
+                          {c.slip.some((l) => l.state !== "back") ? (
+                            <span className="gt-score-no">? {c.slip.filter((l) => l.state !== "back").length}</span>
+                          ) : null}
                         </div>
                       ) : null}
                       {c.note ? <div className="gt-note">{c.note}</div> : null}
@@ -366,7 +375,7 @@ export function GateClient({
                             {c.problems.length ? (
                               <button type="button" className="gt-act" disabled={busy} onClick={() => run(() => clearProblemsAction(c.id))}>OK, checked</button>
                             ) : null}
-                            {c.read_status !== "done" ? (
+                            {c.read_status !== "done" || (c.direction === "in" && c.problems.length) ? (
                               <button type="button" className="gt-act" disabled={busy} onClick={() => run(() => rereadAction(c.id))}>Read again</button>
                             ) : null}
                             {c.direction === "out" && !c.challan_id ? (
@@ -421,7 +430,7 @@ export function GateClient({
               <button type="button" className="gt-icon" aria-label="Close" onClick={closeSheet} disabled={busy}>×</button>
             </div>
             <div className="gt-sheet-body">
-              {tile("challan", "📄", "Challan photo")}
+              {sheet === "out" ? tile("challan", "📄", "Challan photo") : tile("challan", "📝", "Code paper photo")}
               {qr ? <div className="gt-qr">✓ {qr}</div> : null}
               {tile("goods", "📦", "Item photo")}
               {err ? <div className="gt-err">{err}</div> : null}

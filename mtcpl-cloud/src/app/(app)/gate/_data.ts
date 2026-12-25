@@ -18,7 +18,7 @@ export const PAGE = 40;
 const COLUMNS =
   "id, direction, moved_at, party, challan_no, vehicle_no, purpose, items, note, " +
   "closes_id, closed_at, closed_by_id, photo_paths, recorded_by, created_at, updated_at, " +
-  "challan_id, goods_paths, read_status, problems, ticks";
+  "challan_id, goods_paths, read_status, problems, ticks, slip";
 
 /** Dress a batch of rows: one signing call and one name lookup for all. */
 async function dress(
@@ -168,13 +168,22 @@ export async function loadChallan(id: string): Promise<
   if (!c.data) return null;
   const challan = asChallan(c.data);
   const returns = (r.data ?? []) as unknown as GateReturn[];
+  // An entry slip belongs to no one challan, so it is found through what
+  // it brought back.
+  const moves = (m.data ?? []) as unknown as GateRow[];
+  const have = new Set(moves.map((x) => x.id));
+  const slips = [...new Set(returns.map((x) => x.movement_id).filter((x): x is string => !!x && !have.has(x)))];
+  if (slips.length) {
+    const { data } = await admin.from("gate_movements").select(COLUMNS).in("id", slips);
+    moves.push(...((data ?? []) as unknown as GateRow[]));
+  }
   const ids = [...new Set([challan.created_by, ...returns.map((x) => x.confirmed_by)].filter(Boolean) as string[])];
   const names: Record<string, string> = {};
   if (ids.length) {
     const { data } = await admin.from("profiles").select("id, full_name").in("id", ids);
     for (const p of (data ?? []) as { id: string; full_name: string | null }[]) names[p.id] = p.full_name ?? "";
   }
-  return { challan, returns, moves: await dress(admin, (m.data ?? []) as unknown as GateRow[]), names };
+  return { challan, returns, moves: await dress(admin, moves), names };
 }
 
 export type PartyBook = { name: string; phone: string | null; address: string | null }[];
@@ -191,6 +200,7 @@ export async function loadSuggestions(): Promise<{ parties: PartyBook; items: st
     const k = r.party.trim().toLowerCase();
     if (!parties.has(k)) parties.set(k, { name: r.party, phone: r.party_phone, address: r.party_address });
     for (const it of readItems(r.items)) {
+      if (it.code) continue;
       if (!items.has(it.name.toLowerCase())) items.set(it.name.toLowerCase(), it.name);
     }
   }

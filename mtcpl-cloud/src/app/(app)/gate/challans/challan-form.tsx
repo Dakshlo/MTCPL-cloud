@@ -6,6 +6,7 @@ import { useState } from "react";
 import type { GateChallan, GateItem } from "@/lib/gate";
 import type { PartyBook } from "../_data";
 import { saveChallanAction } from "./actions";
+import { StonePicker } from "./stone-picker";
 
 const PURPOSES = ["Jobwork", "Repair", "Sample", "Hire", "Sale", "Other"];
 const blank = (): GateItem => ({ name: "", qty: null, unit: "nos", remark: null });
@@ -24,7 +25,7 @@ export function ChallanForm({
     expected_back: challan?.expected_back ?? "",
     note: challan?.note ?? "",
   });
-  const [items, setItems] = useState<GateItem[]>(challan?.items ?? [blank(), blank(), blank()]);
+  const [items, setItems] = useState<GateItem[]>(challan?.items ?? []);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -77,8 +78,22 @@ export function ChallanForm({
       </div>
 
       <div className="gc-card">
-        <h2>Items</h2>
-        {items.map((it, i) => (
+        <h2>What is going out{items.length ? ` (${items.length})` : ""}</h2>
+        <StonePicker
+          chosen={items.filter((i) => i.code).map((i) => i.code!)}
+          onAdd={(list) => setItems((l) => [
+            ...l, ...list.map((s) => ({ code: s.code, name: s.name, qty: 1, unit: "nos", remark: s.size })),
+          ])}
+        />
+        {items.map((it, i) => it.code ? (
+          <div key={it.code} className="gc-stone">
+            <span className="gc-item-n">{i + 1}</span>
+            <span className="gc-code">{it.code}</span>
+            <span className="gc-stone-n">{it.name}{it.remark ? <span className="gc-sub"> · {it.remark}</span> : null}</span>
+            <button type="button" className="gc-x" aria-label={`Remove ${it.code}`}
+              onClick={() => setItems((l) => l.filter((_, k) => k !== i))}>×</button>
+          </div>
+        ) : (
           <div key={i} className="gc-item">
             <span className="gc-item-n">{i + 1}</span>
             <input list="gc-items" aria-label={`Item ${i + 1}`} placeholder="Item" value={it.name} onChange={(e) => setItem(i, { name: e.target.value })} />
@@ -87,10 +102,10 @@ export function ChallanForm({
             <input aria-label={`Unit ${i + 1}`} placeholder="Unit" value={it.unit ?? ""} onChange={(e) => setItem(i, { unit: e.target.value })} />
             <input className="gc-size" aria-label={`Size or remark ${i + 1}`} placeholder="Size / remark" value={it.remark ?? ""} onChange={(e) => setItem(i, { remark: e.target.value })} />
             <button type="button" className="gc-x" aria-label={`Remove item ${i + 1}`}
-              onClick={() => setItems((l) => (l.length > 1 ? l.filter((_, k) => k !== i) : [blank()]))}>×</button>
+              onClick={() => setItems((l) => l.filter((_, k) => k !== i))}>×</button>
           </div>
         ))}
-        <button type="button" className="gc-btn" onClick={() => setItems((l) => [...l, blank()])}>＋ Add item</button>
+        <button type="button" className="gc-btn" onClick={() => setItems((l) => [...l, blank()])}>＋ Add something without a code</button>
       </div>
 
       <div className="gc-card">

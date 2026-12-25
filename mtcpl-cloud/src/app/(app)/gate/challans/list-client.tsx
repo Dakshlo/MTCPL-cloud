@@ -11,6 +11,7 @@ import { STATE_LABEL } from "./state-label";
 export type ListRow = {
   id: string; no: string; party: string; state: ChallanState; made: string; left_at: string | null;
   expected: string | null; late: boolean; items: string; outside: string; lost: number;
+  stones: { code: string; name: string; now: string; at: string | null }[];
 };
 
 const TABS: { id: string; label: string; has: (r: ListRow) => boolean }[] = [
@@ -30,12 +31,23 @@ export function ChallanList({ rows, numbers, waReady }: { rows: ListRow[]; numbe
   const [nums, setNums] = useState(numbers.join(", "));
   const [msg, setMsg] = useState<string | null>(null);
 
-  const has = TABS.find((t) => t.id === tab)!.has;
+  const has = TABS.find((t) => t.id === tab)?.has ?? (() => false);
   const needle = q.trim().toLowerCase();
   // A search looks everywhere: nobody typing a number knows its tab.
   const shown = needle
     ? rows.filter((r) => `${r.no} ${r.party} ${r.items}`.toLowerCase().includes(needle))
     : rows.filter(has);
+
+  // Every coded stone that is outside right now, longest away first.
+  const away = rows
+    .flatMap((r) => r.stones.filter((s) => s.now === "outside").map((s) => ({ ...s, r })))
+    .sort((a, b) => ((a.at ?? "") < (b.at ?? "") ? -1 : 1));
+  const days = (d: string | null) => {
+    const n = d ? Math.floor((Date.now() - Date.parse(d)) / 86_400_000) : 0;
+    return n < 1 ? "today" : n === 1 ? "1 day" : `${n} days`;
+  };
+  // A search that names a stone answers about that stone.
+  const hits = (r: ListRow) => (needle ? r.stones.filter((s) => s.code.toLowerCase().includes(needle)).slice(0, 4) : []);
 
   return (
     <div className="gc" data-kbd-off>
@@ -46,6 +58,7 @@ export function ChallanList({ rows, numbers, waReady }: { rows: ListRow[]; numbe
           <h1>Challans</h1>
         </div>
         <div className="gc-gap" />
+        <a href="/gate/slip" target="_blank" rel="noreferrer" className="gc-btn">Print entry slips</a>
         <Link href="/gate/challans/new" className="gc-btn gc-btn--main">＋ New challan</Link>
       </div>
 
@@ -56,18 +69,38 @@ export function ChallanList({ rows, numbers, waReady }: { rows: ListRow[]; numbe
             {t.label} {rows.filter(t.has).length}
           </button>
         ))}
+        <button type="button" className={`gc-tab${tab === "stones" && !needle ? " gc-tab--on" : ""}`}
+          onClick={() => { setTab("stones"); setQ(""); }}>
+          Stones outside {away.length}
+        </button>
       </div>
-      <input aria-label="Search" placeholder="Search number, vendor or item" value={q} onChange={(e) => setQ(e.target.value)} />
+      <input aria-label="Search" placeholder="Search slab code, challan, vendor or item" value={q} onChange={(e) => setQ(e.target.value)} />
 
       <div className="gc-card" style={{ padding: 0, overflow: "hidden" }}>
-        {shown.length === 0 ? (
+        {tab === "stones" && !needle ? (
+          away.length ? away.map((s) => (
+            <Link key={s.r.id + s.code} href={`/gate/challans/${s.r.id}`} className="gc-row">
+              <span className="gc-no">{s.code}</span>
+              <span style={{ minWidth: 0 }}>
+                <span className="gc-party">{s.name}</span>
+                <span className="gc-sub" style={{ display: "block" }}>{s.r.party} · {s.r.no}</span>
+              </span>
+              <span className={s.r.late ? "gc-late" : "gc-sub"} suppressHydrationWarning>{days(s.at)}</span>
+            </Link>
+          )) : <div className="gc-hint" style={{ padding: 26, textAlign: "center" }}>No stone is outside.</div>
+        ) : shown.length === 0 ? (
           <div className="gc-hint" style={{ padding: 26, textAlign: "center" }}>No challans here.</div>
         ) : shown.map((r) => (
           <Link key={r.id} href={`/gate/challans/${r.id}`} className="gc-row">
             <span className="gc-no">{r.no}</span>
             <span style={{ minWidth: 0 }}>
               <span className="gc-party">{r.party}</span>
-              <span className="gc-sub gc-clamp">
+              {hits(r).map((s) => (
+                <span key={s.code} className="gc-sub" style={{ display: "block" }}>
+                  <span className="gc-code">{s.code}</span> {s.name}: <b>{s.now}</b>{s.at ? `, ${day(s.at)}` : ""}
+                </span>
+              ))}
+              <span className="gc-sub gc-clamp" style={hits(r).length ? { display: "none" } : undefined}>
                 {r.state === "out" || r.state === "check" ? `Still outside: ${r.outside}` : r.items}
               </span>
               <span className="gc-sub" style={{ display: "block" }}>

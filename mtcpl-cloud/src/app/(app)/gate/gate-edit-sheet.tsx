@@ -1,9 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { findChallanNo, type GateCard, type GateItem } from "@/lib/gate";
-import { editCrossingAction } from "./actions";
+import type { OutsideCode } from "@/lib/gate-codes";
+import { editCrossingAction, outsideForAction, saveSlipAction } from "./actions";
 
 const blank = (): GateItem => ({ name: "", qty: null, unit: null, remark: null });
 
@@ -16,6 +17,27 @@ export function GateEditSheet({ card, onClose, onSaved }: { card: GateCard; onCl
   const [items, setItems] = useState<GateItem[]>(card.items.length ? card.items : [blank()]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  // An entry is corrected by STONE first; the plain fields below are for
+  // goods that never had a code.
+  const entry = card.direction === "in";
+  const [outside, setOutside] = useState<OutsideCode[] | null>(null);
+  const [stones, setStones] = useState<{ code: string; broken: boolean }[]>(
+    (card.slip ?? []).filter((l) => l.code).map((l) => ({ code: l.code!, broken: l.broken })),
+  );
+  const [find, setFind] = useState("");
+  const [solved, setSolved] = useState<string[]>([]);
+  const doubts = (card.slip ?? []).filter((l) => l.state !== "back");
+  useEffect(() => {
+    if (!entry) return;
+    void outsideForAction(card.id).then((r) => (r.ok ? setOutside(r.outside) : setErr(r.error)), () => setErr("No connection. Try again."));
+  }, [entry, card.id]);
+  const has = (c: string) => stones.some((s) => s.code === c);
+  const add = (c: string) => { if (!has(c)) setStones((l) => [...l, { code: c, broken: false }]); };
+  const words = find.toUpperCase().split(/\s+/).filter(Boolean);
+  const list = (outside ?? []).filter((o) => o.left_at && !has(o.code)
+    && words.every((w) => `${o.code} ${o.name} ${o.party} ${o.challan_no}`.toUpperCase().includes(w)));
+  const byStone = stones.length > 0;
+
   /** One of our own numbers: the challan itself fills in the rest. */
   const ours = findChallanNo(no);
 
@@ -25,6 +47,17 @@ export function GateEditSheet({ card, onClose, onSaved }: { card: GateCard; onCl
   const save = async () => {
     setBusy(true);
     setErr(null);
+    if (byStone) {
+      try {
+        const res = await saveSlipAction(card.id, stones, note);
+        if (res.ok) return onSaved();
+        setErr(res.error);
+      } catch {
+        setErr("No connection. Try again.");
+      }
+      setBusy(false);
+      return;
+    }
     const fd = new FormData();
     fd.set("id", card.id);
     fd.set("party", party);
@@ -52,6 +85,53 @@ export function GateEditSheet({ card, onClose, onSaved }: { card: GateCard; onCl
           <button type="button" className="gt-icon" aria-label="Close" onClick={onClose} disabled={busy}>×</button>
         </div>
         <div className="gt-sheet-body">
+          {entry && (outside === null || outside.length > 0) ? (
+            <div className="gt-f">
+              <span className="gt-l">Stones that came back</span>
+              {card.photos.length ? (
+                <div className="gt-shots">
+                  {card.photos.map((p) => p.url ? (
+                    <a key={p.path} href={p.url} target="_blank" rel="noreferrer">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img className="gt-slip-img" src={p.url} alt="The slip" />
+                    </a>
+                  ) : null)}
+                </div>
+              ) : null}
+              {doubts.map((l) => solved.includes(l.read) ? null : (
+                <div key={l.read} className="gt-prob">
+                  <div>Written: <b>{l.read}</b>{l.options.length ? ". Which one is it?" : " (nothing like it is outside)"}</div>
+                  {l.options.length ? (
+                    <div className="gt-opts">
+                      {l.options.filter((o) => !has(o)).map((o) => <button key={o} type="button" className="gt-pill" onClick={() => { add(o); setSolved((x) => [...x, l.read]); }}>{o}</button>)}
+                    </div>
+                  ) : null}
+                </div>
+              ))}
+              {stones.map((s) => (
+                <div key={s.code} className="gt-stone">
+                  <b>{s.code}</b>
+                  <label><input type="checkbox" checked={s.broken}
+                    onChange={(e) => { const v = e.target.checked; setStones((l) => l.map((x) => (x.code === s.code ? { ...x, broken: v } : x))); }} /> Broken</label>
+                  <button type="button" className="gt-line-x" aria-label={`Remove ${s.code}`}
+                    onClick={() => setStones((l) => l.filter((x) => x.code !== s.code))}>×</button>
+                </div>
+              ))}
+              <input aria-label="Find a stone" placeholder={outside ? "Find a code, vendor or challan" : "Loading…"} value={find}
+                autoCorrect="off" spellCheck={false} onChange={(e) => setFind(e.target.value)} />
+              {find.trim() ? (
+                <div className="gt-find">
+                  {list.slice(0, 40).map((o) => (
+                    <button key={o.code} type="button" onClick={() => add(o.code)}>
+                      <b>{o.code}</b> {o.name}<span className="gt-item-r"> · {o.party} · {o.challan_no}</span>
+                    </button>
+                  ))}
+                  {outside && !list.length ? <div className="gt-hint" style={{ padding: 10 }}>Nothing outside matches.</div> : null}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+          {byStone ? null : <>
           <label className="gt-f">
             <span className="gt-l">Challan no.</span>
             <input value={no} onChange={(e) => setNo(e.target.value)} />
@@ -86,6 +166,7 @@ export function GateEditSheet({ card, onClose, onSaved }: { card: GateCard; onCl
               </div>
             </>
           )}
+          </>}
           <label className="gt-f">
             <span className="gt-l">Note</span>
             <textarea value={note} onChange={(e) => setNote(e.target.value)} />

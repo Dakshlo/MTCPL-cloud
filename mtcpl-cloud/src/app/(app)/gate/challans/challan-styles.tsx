@@ -33,7 +33,7 @@ export function ChallanStyles() {
 .gc-no { font-weight: 800; font-variant-numeric: tabular-nums; font-size: 13.5px; }
 .gc-party { font-weight: 700; font-size: 14.5px; }
 .gc-sub { font-size: 12.5px; color: var(--muted); margin-top: 2px; line-height: 1.5; }
-.gc-clamp { display: -webkit-box !important; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.gc-clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .gc-late { color: var(--danger); font-weight: 700; }
 .gc-st { padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 800; white-space: nowrap; border: 1px solid var(--border); color: var(--muted); }
 .gc-st--check { background: var(--warning-bg); border-color: var(--warning); color: var(--text); }
@@ -50,6 +50,17 @@ export function ChallanStyles() {
 .gc-item { display: grid; grid-template-columns: 24px minmax(0, 1fr) 92px 92px minmax(0, .6fr) 32px; gap: 8px; align-items: center; margin-bottom: 8px; }
 .gc-item-n { color: var(--muted); font-size: 13px; text-align: right; }
 .gc-x { background: none; border: none; color: var(--muted); font-size: 20px; cursor: pointer; line-height: 1; }
+.gc-code { font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.gc-stone { display: grid; grid-template-columns: 24px 150px minmax(0, 1fr) 32px; gap: 8px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 14px; }
+.gc-stone-n { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.gc-pick { margin-bottom: 12px; display: flex; flex-direction: column; gap: 8px; }
+.gc-found { border: 1px solid var(--border); border-radius: 10px; max-height: 330px; overflow-y: auto; }
+.gc-found button { width: 100%; background: none; border: none; border-bottom: 1px solid var(--border); font-family: inherit; color: var(--text); cursor: pointer; text-align: left; }
+.gc-found-all { padding: 11px 13px; font-size: 13.5px; font-weight: 700; color: var(--gold-dark) !important; }
+.gc-found-row { display: grid; grid-template-columns: 150px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 11px 13px; font-size: 14px; }
+.gc-found-row:hover:not(:disabled) { background: var(--surface-alt) !important; }
+.gc-found-row:disabled { cursor: default; opacity: .7; }
+.gc-found-row:last-child { border-bottom: none !important; }
 .gc-scroll { overflow-x: auto; }
 .gc-t { width: 100%; border-collapse: collapse; font-size: 14px; }
 .gc-t th { text-align: right; font-size: 12px; color: var(--muted); font-weight: 700; padding: 6px 8px; white-space: nowrap; }
@@ -67,6 +78,11 @@ export function ChallanStyles() {
   .gc-row { grid-template-columns: minmax(0, 1fr) auto; }
   .gc-row .gc-no { grid-column: 1 / -1; }
   .gc-item { grid-template-columns: 20px minmax(0, 1fr) 72px 72px 26px; }
+  .gc-stone { grid-template-columns: 20px minmax(0, 1fr) 26px; }
+  .gc-stone .gc-stone-n { grid-column: 2; grid-row: 2; }
+  .gc-stone .gc-x { grid-column: 3; grid-row: 1 / 3; }
+  .gc-found-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .gc-found-row .gc-stone-n { grid-column: 1; grid-row: 2; }
   .gc-item .gc-size { grid-column: 2 / 5; grid-row: 2; }
 }
 `}</style>

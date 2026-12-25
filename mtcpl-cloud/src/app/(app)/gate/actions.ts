@@ -12,7 +12,8 @@ import { after } from "next/server";
 import { requireAuth } from "@/lib/auth";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { canAuditGate, canUseGate } from "@/lib/gate-access";
-import { findChallan, readMovement, syncChallan } from "@/lib/gate-read";
+import { bookSlip, codesOutside, findChallan, readMovement, syncChallan } from "@/lib/gate-read";
+import { matchCode, type OutsideCode, type SlipLine } from "@/lib/gate-codes";
 import { findChallanNo, GATE_BUCKET, readItems, type GateCard, type GateItem } from "@/lib/gate";
 import { loadFeed } from "./_data";
 
@@ -136,11 +137,11 @@ export async function deleteCrossingAction(formData: FormData): Promise<Ok<objec
 
   const { data } = await admin
     .from("gate_movements")
-    .select("id, recorded_by, created_at, closes_id, photo_paths, goods_paths, challan_id")
+    .select("id, direction, recorded_by, created_at, closes_id, photo_paths, goods_paths, challan_id")
     .eq("id", id)
     .maybeSingle();
   const row = data as {
-    id: string; recorded_by: string | null; created_at: string; closes_id: string | null;
+    id: string; direction: string; recorded_by: string | null; created_at: string; closes_id: string | null;
     photo_paths: string[]; goods_paths: string[]; challan_id: string | null;
   } | null;
   if (!row) return { ok: false, error: "It is already gone." };
@@ -159,6 +160,12 @@ export async function deleteCrossingAction(formData: FormData): Promise<Ok<objec
       .update({ closed_at: null, closed_by_id: null })
       .eq("id", row.closes_id)
       .eq("closed_by_id", id);
+  }
+
+  // The stones this entry brought back go outside again.
+  if (row.direction === "in") {
+    const { error: e } = await admin.rpc("gate_set_slip", { p_movement: id, p_lines: [], p_by: profile.id });
+    if (e) return { ok: false, error: e.message };
   }
 
   const { error } = await admin.from("gate_movements").delete().eq("id", id);
@@ -222,10 +229,67 @@ export async function editCrossingAction(formData: FormData): Promise<Ok<object>
     });
   }
 
+  if (row.direction === "in") {
+    // No codes in this correction, so none stay booked.
+    patch.slip = null;
+    const { error: e } = await admin.rpc("gate_set_slip", { p_movement: id, p_lines: [], p_by: profile.id });
+    if (e) return { ok: false, error: e.message };
+  }
   const { error } = await admin.from("gate_movements").update(patch).eq("id", id);
   if (error) return { ok: false, error: error.message };
   for (const c of new Set([row.challan_id, ch?.id])) if (c) await syncChallan(admin, c);
 
+  refreshGate();
+  return { ok: true };
+}
+
+/** What could be on this slip: every stone outside, plus its own. */
+export async function outsideForAction(id: string): Promise<Ok<{ outside: OutsideCode[] }> | Err> {
+  const { profile } = await requireAuth();
+  if (!canAuditGate(profile)) return { ok: false, error: "Not allowed." };
+  try {
+    return { ok: true, outside: await codesOutside(createAdminSupabaseClient(), id) };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : "Could not load the stones." };
+  }
+}
+
+/** The office says which stones an entry brought back. */
+export async function saveSlipAction(
+  id: string, stones: { code: string; broken: boolean }[], note: string,
+): Promise<Ok<object> | Err> {
+  const { profile } = await requireAuth();
+  if (!canAuditGate(profile)) return { ok: false, error: "Only the office can correct an entry." };
+  const admin = createAdminSupabaseClient();
+  const { data } = await admin
+    .from("gate_movements").select("direction, challan_id").eq("id", id).maybeSingle();
+  const row = data as { direction: string; challan_id: string | null } | null;
+  if (!row || row.direction !== "in") return { ok: false, error: "It is already gone." };
+
+  try {
+    const outside = await codesOutside(admin, id);
+    const slip: SlipLine[] = [];
+    for (const s of (Array.isArray(stones) ? stones : []).slice(0, 200)) {
+      const { hit } = matchCode(String(s.code ?? ""), true, outside);
+      if (!hit) return { ok: false, error: `${s.code} is not outside.` };
+      if (!hit.left_at) return { ok: false, error: `${hit.code} is on ${hit.challan_no}, which has no exit yet.` };
+      slip.push({
+        read: hit.code, state: "back", broken: !!s.broken, code: hit.code,
+        challan_id: hit.challan_id, line: hit.line, options: [],
+      });
+    }
+    if (!slip.length) return { ok: false, error: "Choose at least one stone." };
+    // A photo still being read must not land on top of this.
+    await admin.from("gate_movements").update({ read_status: "done" }).eq("id", id);
+    const got = await bookSlip(admin, id, slip, outside, profile.id);
+    const { error } = await admin.from("gate_movements").update({
+      slip, items: got.items, problems: [], note: orNull(String(note ?? "").trim().slice(0, 2000)),
+      ...(row.challan_id ? {} : { party: got.party, challan_no: got.challan_no }),
+    }).eq("id", id);
+    if (error) return { ok: false, error: error.message };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : "Could not save it." };
+  }
   refreshGate();
   return { ok: true };
 }

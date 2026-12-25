@@ -245,6 +245,17 @@ export function GateStyles() {
   border-radius: 50%; border: 2px solid var(--surface); background: var(--danger); color: #fff;
   font-size: 17px; line-height: 1; cursor: pointer;
 }
+.gt-score { display: flex; gap: 14px; margin-top: 8px; font-size: 21px; font-weight: 800; }
+.gt-score-ok { color: var(--success); }
+.gt-score-no { color: var(--danger); }
+.gt-slip-img { width: 100%; max-height: 260px; object-fit: contain; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); display: block; }
+.gt-opts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.gt-stone { display: flex; align-items: center; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--border); font-size: 15px; }
+.gt-stone b { flex: 1 1 auto; font-variant-numeric: tabular-nums; }
+.gt-stone label { display: flex; align-items: center; gap: 6px; font-size: 13.5px; }
+.gt-stone input[type="checkbox"] { width: 20px; height: 20px; margin: 0; }
+.gt-find { border: 1px solid var(--border); border-radius: 10px; max-height: 240px; overflow-y: auto; }
+.gt-find button { display: block; width: 100%; text-align: left; padding: 11px 12px; background: none; border: none; border-bottom: 1px solid var(--border); color: var(--text); font-family: inherit; font-size: 14px; cursor: pointer; }
 .gt-qr {
   align-self: flex-start; padding: 7px 13px; border-radius: 999px;
   background: var(--success-bg); color: var(--success); font-weight: 800; font-size: 14px;

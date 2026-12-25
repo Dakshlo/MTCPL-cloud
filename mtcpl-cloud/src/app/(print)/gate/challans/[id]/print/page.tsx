@@ -33,6 +33,8 @@ export default async function PrintGateChallan({ params }: { params: Promise<{ i
 
   const copy = (travels: boolean) => {
     const boxes = travels && c.returnable;
+    // One code is one stone: back or broken, there is nothing to count.
+    const coded = c.items.every((i) => i.code);
     return (
       <section className="sheet">
         <div className="which">{travels ? (c.returnable ? "JOBWORK COPY: goes with the goods and comes back with them" : "RECEIVER'S COPY") : "OFFICE COPY"}</div>
@@ -62,16 +64,20 @@ export default async function PrintGateChallan({ params }: { params: Promise<{ i
           <thead>
             <tr>
               <th className="s">#</th><th>Item</th><th className="q">Sent</th>
-              {boxes ? <><th className="b">All back ✓</th><th className="b">Came back</th><th className="b">Broken</th><th className="b">Missing</th></> : null}
+              {boxes ? coded
+                ? <><th className="b">Back ✓</th><th className="b">Broken ✓</th></>
+                : <><th className="b">All back ✓</th><th className="b">Came back</th><th className="b">Broken</th><th className="b">Missing</th></> : null}
             </tr>
           </thead>
           <tbody>
             {c.items.map((it, i) => (
               <tr key={i}>
                 <td className="s">{i + 1}</td>
-                <td><b>{it.name}</b>{it.remark ? ` · ${it.remark}` : ""}</td>
+                <td>{it.code ? <><b className="code">{it.code}</b> {it.name}</> : <b>{it.name}</b>}{it.remark ? ` · ${it.remark}` : ""}</td>
                 <td className="q"><b>{it.qty}</b> {it.unit}</td>
-                {boxes ? <><td className="b"><i /></td><td className="b" /><td className="b" /><td className="b" /></> : null}
+                {boxes ? coded
+                  ? <><td className="b"><i /></td><td className="b"><i /></td></>
+                  : <><td className="b"><i /></td><td className="b" /><td className="b" /><td className="b" /></> : null}
               </tr>
             ))}
           </tbody>
@@ -79,8 +85,13 @@ export default async function PrintGateChallan({ params }: { params: Promise<{ i
 
         {boxes ? (
           <div className="how">
-            <b>When the goods come back:</b> tick <b>All back</b> if every piece of that line returned. If not, write how many
-            came back, how many are broken and how many are missing. On a second trip, write the new total.
+            {coded ? (
+              <><b>When the stones come back:</b> tick <b>Back</b> on this paper, or write their codes on an entry slip.
+              Stones that come later without this paper only need the slip.</>
+            ) : (
+              <><b>When the goods come back:</b> tick <b>All back</b> if every piece of that line returned. If not, write how many
+              came back, how many are broken and how many are missing. On a second trip, write the new total.</>
+            )}
           </div>
         ) : null}
         {c.note ? <div className="how"><b>Note:</b> {c.note}</div> : null}
@@ -115,6 +126,7 @@ table { width: 100%; border-collapse: collapse; font-size: 13px; }
 th, td { border: 1px solid #555; padding: 6px 8px; text-align: left; }
 th { font-size: 11px; background: #eee; }
 td { height: 9.5mm; }
+.code { font-size: 14.5px; margin-right: 5px; white-space: nowrap; }
 .s { width: 9mm; text-align: center; }
 .q { width: 24mm; text-align: right; white-space: nowrap; }
 .b { width: 19mm; text-align: center; }

@@ -26,7 +26,8 @@ import ExcelJS from "exceljs";
 import { requireAuth } from "@/lib/auth";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { canAuditGate } from "@/lib/gate-access";
-import { challanState, readItems, tally } from "@/lib/gate";
+import { challanState, readItems, tally, type GateItem } from "@/lib/gate";
+import { codesOutside } from "@/lib/gate-read";
 import { loadChallans } from "@/app/(app)/gate/_data";
 import { logAudit } from "@/lib/audit";
 
@@ -52,6 +53,7 @@ const HEADERS = [
   ["Challan no.", 15],
   ["Vehicle", 14],
   ["Why", 12],
+  ["Code", 18],
   ["Item", 34],
   ["Qty", 10],
   ["Unit", 9],
@@ -158,6 +160,10 @@ export async function GET(req: NextRequest) {
   });
   head.height = 20;
 
+  // A coded stone is judged on its own: four of ten back is four "Yes",
+  // not ten "Still out".
+  const away = new Set((await codesOutside(admin)).map((o) => `${o.challan_no} ${o.code}`));
+
   let r = 3;
   let lines = 0;
   for (const row of rows) {
@@ -174,10 +180,11 @@ export async function GET(req: NextRequest) {
     };
     // A crossing with no readable item line still belongs in the
     // register — exporting nothing for it would hide it.
-    const list = items.length ? items : [{ name: "(no item written)", qty: null, unit: null, remark: null }];
+    const list: GateItem[] = items.length ? items : [{ name: "(no item written)", qty: null, unit: null, remark: null }];
 
     for (const it of list) {
       const out = row.direction === "out";
+      const back = !!row.closed_at || (!!it.code && !away.has(`${row.challan_no} ${it.code}`));
       ws.getRow(r).values = [
         stamp.date,
         stamp.time,
@@ -186,11 +193,12 @@ export async function GET(req: NextRequest) {
         clean(row.challan_no),
         clean(row.vehicle_no),
         clean(row.purpose),
+        clean(it.code),
         clean(it.name),
         it.qty,
         clean(it.unit),
         clean(it.remark ?? null),
-        out ? (row.closed_at ? "Yes" : "Still out") : "",
+        out ? (back ? "Yes" : "Still out") : "",
         clean(row.note),
         row.recorded_by ? (names.get(row.recorded_by) ?? "") : "",
         (row.photo_paths ?? []).length + (row.goods_paths ?? []).length || "",
@@ -205,9 +213,9 @@ export async function GET(req: NextRequest) {
         fgColor: { argb: out ? "FFF6E7CF" : "FFDCEFE2" },
       };
       rr.getCell(3).alignment = { horizontal: "center" };
-      rr.getCell(9).numFmt = "#,##0.##";
-      if (out && !row.closed_at) {
-        rr.getCell(12).font = { color: { argb: "FFA9601A" }, bold: true };
+      rr.getCell(10).numFmt = "#,##0.##";
+      if (out && !back) {
+        rr.getCell(13).font = { color: { argb: "FFA9601A" }, bold: true };
       }
       r++;
       lines++;
@@ -222,8 +230,8 @@ export async function GET(req: NextRequest) {
   const cs = wb.addWorksheet("Challans", { views: [{ state: "frozen", ySplit: 1 }] });
   cs.columns = [
     ["Challan no.", 15], ["Made", 12], ["Party", 30], ["Reason", 12], ["Left", 12], ["Last entry", 12],
-    ["Status", 13], ["Item", 34], ["Size / remark", 22], ["Unit", 9], ["Sent", 10], ["Came back", 11],
-    ["Broken", 10], ["Missing", 10], ["Still outside", 13],
+    ["Status", 13], ["Code", 18], ["Item", 34], ["Size / remark", 22], ["Unit", 9], ["Sent", 10], ["Came back", 11],
+    ["Broken", 10], ["Missing", 10], ["Still outside", 13], ["Back on", 12],
   ].map(([header, width]) => ({ header: header as string, width: width as number }));
   cs.getRow(1).font = { bold: true };
   const ymd = (v: string | null) =>
@@ -235,13 +243,16 @@ export async function GET(req: NextRequest) {
     c.items.forEach((it, i) => {
       const track = c.returnable && !!c.left_at;
       cs.addRow([
-        c.challan_no, ymd(c.created_at), clean(c.party), clean(c.purpose), ymd(c.left_at), ymd(c.last_in_at),
-        STATUS[st], clean(it.name), clean(it.remark), clean(it.unit), it.qty,
+        c.challan_no, ymd(c.created_at), clean(c.party), clean(c.purpose), ymd(c.left_at),
+        // An entry slip names no challan, so its count is the entry.
+        ymd([c.last_in_at, ...c.returns.map((x) => x.created_at)].filter((x): x is string => !!x).sort().pop() ?? null),
+        STATUS[st], clean(it.code), clean(it.name), clean(it.remark), clean(it.unit), it.qty,
         track ? t[i].back : "", track ? t[i].broken : "", track ? t[i].missing : "", track ? t[i].out : "",
+        ymd(c.returns.filter((r) => r.lines.some((l) => l.line === i)).map((r) => r.created_at).sort().pop() ?? null),
       ]);
     });
   }
-  cs.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: 15 } };
+  cs.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: 17 } };
 
   const buf = await wb.xlsx.writeBuffer();
   const body = buf instanceof Uint8Array ? buf : new Uint8Array(buf as ArrayBuffer);

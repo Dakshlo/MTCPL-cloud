@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
-import { challanState, tally, type GateCard, type GateChallan, type GateReturn } from "@/lib/gate";
+import { challanState, itemText, tally, type GateCard, type GateChallan, type GateReturn } from "@/lib/gate";
 import { cancelChallanAction, confirmReturnAction, undoReturnAction } from "../actions";
 import { ChallanStyles } from "../challan-styles";
 import { STATE_LABEL } from "../state-label";
@@ -27,12 +27,17 @@ export function ChallanDetail({
   const router = useRouter();
   const t = tally(c.items, returns);
   const state = challanState(c);
+  const label = (i: number) => (c.items[i].code ? <><span className="gc-code">{c.items[i].code}</span> {c.items[i].name}</> : c.items[i].name);
   const unit = (i: number) => (c.items[i].unit ? ` ${c.items[i].unit}` : "");
 
   // The latest entry nobody has counted yet, and what the AI saw ticked
   // on its paper. That only FILLS the boxes; a person presses Save.
-  const counted = new Set(returns.map((r) => r.movement_id));
-  const entry = [...moves].reverse().find((m) => m.direction === "in" && !counted.has(m.id)) ?? null;
+  // Stones booked by themselves do not settle the loose goods on the
+  // same paper: those still wait here with their ticks.
+  const counted = new Set(returns.filter((r) => !r.by_slip).map((r) => r.movement_id));
+  const slipped = new Set(returns.filter((r) => r.by_slip).map((r) => r.movement_id));
+  const entry = [...moves].reverse().find((m) =>
+    m.direction === "in" && !counted.has(m.id) && (!slipped.has(m.id) || !!m.ticks?.length)) ?? null;
   const ticks = entry?.ticks ?? [];
 
   const [n, setN] = useState<Record<Pile, string>[]>(() =>
@@ -115,7 +120,7 @@ export function ChallanDetail({
             <tbody>
               {c.items.map((it, i) => (
                 <tr key={i}>
-                  <td>{it.name}{it.remark ? <span className="gc-sub"> · {it.remark}</span> : null}</td>
+                  <td>{label(i)}{it.remark ? <span className="gc-sub"> · {it.remark}</span> : null}</td>
                   <td>{it.qty}{unit(i)}</td>
                   {c.returnable ? (
                     <>
@@ -142,7 +147,7 @@ export function ChallanDetail({
                 : entry.read_status === "pending"
                   ? "The photo from the gate is still being read. You can also type the count."
                   : `Came in ${when(entry.moved_at)}. No ticks were read from the paper, so type the count.`
-              : "Nothing new has come in through the gate. You can still record a count."}
+              : "Codes on an entry slip are counted by themselves. Use this only to correct or to add something by hand."}
           </div>
           <div className="gc-scroll">
             <table className="gc-t">
@@ -150,7 +155,7 @@ export function ChallanDetail({
               <tbody>
                 {c.items.map((it, i) => t[i].out > 0 ? (
                   <tr key={i}>
-                    <td>{it.name}
+                    <td>{label(i)}
                       <button type="button" className="gc-back" style={{ background: "none", border: "none", cursor: "pointer", display: "block", padding: "3px 0", fontFamily: "inherit" }}
                         onClick={() => setN((l) => l.map((x, k) => (k === i ? { back: String(t[i].out), broken: "", missing: "" } : x)))}>
                         All back
@@ -159,7 +164,7 @@ export function ChallanDetail({
                     <td>{t[i].out}{unit(i)}</td>
                     {PILES.map((p) => (
                       <td key={p.id}>
-                        <input type="number" min="0" step="any" inputMode="decimal" aria-label={`${it.name}: ${p.label}`}
+                        <input type="number" min="0" step="any" inputMode="decimal" aria-label={`${it.code ?? it.name}: ${p.label}`}
                           value={n[i][p.id]} onChange={(e) => setN((l) => l.map((x, k) => (k === i ? { ...x, [p.id]: e.target.value } : x)))} />
                       </td>
                     ))}
@@ -172,9 +177,9 @@ export function ChallanDetail({
           <input style={{ margin: "12px 0" }} aria-label="Note" placeholder="Note (optional)" value={note} onChange={(e) => setNote(e.target.value)} />
           <div className={tooMany >= 0 ? "gc-err" : "gc-warn"} style={{ marginBottom: 12 }}>
             {tooMany >= 0
-              ? `${c.items[tooMany].name}: that is more than went out.`
+              ? `${c.items[tooMany].code ?? c.items[tooMany].name}: that is more than went out.`
               : left.length
-                ? `Stays open. Still outside after this: ${left.map((x) => `${x.k} ${x.it.name}`).join(", ")}.`
+                ? `Stays open. Still outside after this: ${left.map((x) => itemText(x.it, x.k)).join(", ")}.`
                 : "Everything is accounted for. This finishes the challan."}
           </div>
           <button type="button" className="gc-btn gc-btn--main" disabled={busy || !any || tooMany >= 0}
@@ -193,14 +198,15 @@ export function ChallanDetail({
           ...returns.map((r) => ({ at: r.created_at, m: null as GateCard | null, r })),
         ].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).map(({ at, m, r }) => (
           <div key={(m ?? r)!.id} className="gc-line">
-            <b>{m ? (m.direction === "out" ? "↗ Exit" : "↙ Entry") : "Counted"}</b>
+            <b>{m ? (m.direction === "out" ? "↗ Exit" : "↙ Entry") : r!.by_slip ? "From the slip" : "Counted"}</b>
             <span>{when(at)}</span>
             <span className="gc-sub">{m ? m.by_name : r!.confirmed_by ? names[r!.confirmed_by] : ""}</span>
             {r ? (
               <span style={{ width: "100%" }}>
                 {r.lines.map((l) => {
                   const bits = [l.back && `${l.back} back`, l.broken && `${l.broken} broken`, l.missing && `${l.missing} missing`].filter(Boolean);
-                  return `${c.items[l.line]?.name}: ${bits.join(", ")}`;
+                  const it = c.items[l.line];
+                  return it?.code ? `${it.code} ${l.broken ? "broken" : l.missing ? "missing" : "back"}` : `${it?.name}: ${bits.join(", ")}`;
                 }).join(" · ")}
                 {r.note ? <span className="gc-sub"> · {r.note}</span> : null}
               </span>
@@ -218,7 +224,7 @@ export function ChallanDetail({
             ) : null}
           </div>
         ))}
-        {returns.length ? (
+        {returns.length && !returns[returns.length - 1].by_slip ? (
           <button type="button" className="gc-btn" style={{ marginTop: 10 }} disabled={busy}
             onClick={() => { if (confirm("Undo the last count?")) void run(() => undoReturnAction(c.id)); }}>
             Undo last count

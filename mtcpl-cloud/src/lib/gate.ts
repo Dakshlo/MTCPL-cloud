@@ -8,12 +8,17 @@
  * live here, where both sides may have them.
  */
 
+import type { SlipLine } from "@/lib/gate-codes";
+
 /** The private bucket holding challan photographs. */
 export const GATE_BUCKET = "gate-challans";
 
 export type GateDirection = "out" | "in";
 
 export type GateItem = {
+  /** A slab code, copied when the challan was made (mig 253). One code
+   *  is one stone, so a coded line always has quantity 1. */
+  code?: string;
   name: string;
   qty: number | null;
   unit: string | null;
@@ -42,6 +47,8 @@ export type GateRow = {
   problems: string[];
   /** What the AI saw ticked on a returning challan. A proposal only. */
   ticks: GateCount[] | null;
+  /** The codes written on an entry slip, and the stones they matched. */
+  slip: SlipLine[] | null;
   recorded_by: string | null;
   created_at: string;
   updated_at: string;
@@ -72,9 +79,11 @@ export function readItems(raw: unknown): GateItem[] {
         : typeof q === "string" && q.trim() !== "" && Number.isFinite(Number(q))
           ? Number(q)
           : null;
+    const code = typeof o.code === "string" ? o.code.trim().toUpperCase().slice(0, 40) : "";
     out.push({
+      ...(code ? { code } : {}),
       name: name.slice(0, 160),
-      qty,
+      qty: code ? 1 : qty,
       unit: typeof o.unit === "string" && o.unit.trim() ? o.unit.trim().slice(0, 20) : null,
       remark: typeof o.remark === "string" && o.remark.trim() ? o.remark.trim().slice(0, 200) : null,
     });
@@ -85,7 +94,9 @@ export function readItems(raw: unknown): GateItem[] {
 // ── Challans we print ourselves (mig 252) ─────────────────────────
 //
 // Standalone on purpose. Daksh: "this is completely new thing not
-// linked with our cnc, slabs code."
+// linked with our cnc, slabs code." Since mig 253 a line may carry a
+// slab CODE, picked from the slab list. It is read and copied; nothing
+// here ever changes a slab.
 
 export type GateChallan = {
   id: string;
@@ -118,8 +129,13 @@ export type GateReturn = {
   lines: GateCount[];
   note: string | null;
   confirmed_by: string | null;
+  /** Booked from an entry slip, not counted by a person. */
+  by_slip: boolean;
   created_at: string;
 };
+
+/** "ROHTAK-0566-19 JALI", or "10 Plate" when it has no code. */
+export const itemText = (it: GateItem, qty = it.qty) => (it.code ? `${it.code} ${it.name}` : `${qty} ${it.name}`);
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000;
 
