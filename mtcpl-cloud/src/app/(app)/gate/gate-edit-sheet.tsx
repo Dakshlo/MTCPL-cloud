@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 
 import { findChallanNo, type GateCard, type GateItem } from "@/lib/gate";
 import type { OutsideCode } from "@/lib/gate-codes";
+import { Icon } from "./gate-icons";
 import { editCrossingAction, outsideForAction, saveSlipAction } from "./actions";
 
 const blank = (): GateItem => ({ name: "", qty: null, unit: null, remark: null });
@@ -82,10 +83,10 @@ export function GateEditSheet({ card, onClose, onSaved }: { card: GateCard; onCl
         <div className="gt-sheet-top">
           <div className="gt-sheet-title">Correct this {card.direction === "out" ? "exit" : "entry"}</div>
           <div className="gt-gap" />
-          <button type="button" className="gt-icon" aria-label="Close" onClick={onClose} disabled={busy}>×</button>
+          <button type="button" className="gt-icon" aria-label="Close" onClick={onClose} disabled={busy}><Icon name="close" /></button>
         </div>
         <div className="gt-sheet-body">
-          {entry && (outside === null || outside.length > 0) ? (
+          {entry && (byStone || outside === null || outside.length > 0) ? (
             <div className="gt-f">
               <span className="gt-l">Stones that came back</span>
               {card.photos.length ? (

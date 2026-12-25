@@ -15,7 +15,7 @@ import { canAuditGate, canUseGate } from "@/lib/gate-access";
 import { bookSlip, codesOutside, findChallan, readMovement, syncChallan } from "@/lib/gate-read";
 import { matchCode, type OutsideCode, type SlipLine } from "@/lib/gate-codes";
 import { findChallanNo, GATE_BUCKET, readItems, type GateCard, type GateItem } from "@/lib/gate";
-import { loadFeed } from "./_data";
+import { loadFeed, loadCard } from "./_data";
 
 type Ok<T> = { ok: true } & T;
 type Err = { ok: false; error: string };
@@ -350,6 +350,11 @@ export async function setReturnedAction(formData: FormData): Promise<Ok<object> 
  * card on screen rather than an offset, which would shift every time
  * somebody records a lorry.
  */
+export async function loadCardAction(id: string): Promise<GateCard | null> {
+  const { profile } = await requireAuth();
+  return canUseGate(profile) ? loadCard(id) : null;
+}
+
 export async function loadMoreAction(
   before: string,
 ): Promise<Ok<{ cards: GateCard[]; more: boolean }> | Err> {

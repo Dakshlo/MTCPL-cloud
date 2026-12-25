@@ -112,6 +112,26 @@ export async function loadPendingOut(): Promise<GateCard[]> {
   return dress(admin, (data ?? []) as unknown as GateRow[]);
 }
 
+/** Every entry with an open question, however far down the feed it is. */
+export async function loadToCheck(): Promise<GateCard[]> {
+  const admin = createAdminSupabaseClient();
+  const { data, error } = await admin
+    .from("gate_movements")
+    .select(COLUMNS)
+    .neq("problems", "{}")
+    .order("moved_at", { ascending: false })
+    .limit(200);
+  if (error) throw new Error(error.message);
+  return dress(admin, (data ?? []) as unknown as GateRow[]);
+}
+
+/** One entry afresh, for a screen that is holding an old copy. */
+export async function loadCard(id: string): Promise<GateCard | null> {
+  const admin = createAdminSupabaseClient();
+  const { data } = await admin.from("gate_movements").select(COLUMNS).eq("id", id).maybeSingle();
+  return data ? (await dress(admin, [data as unknown as GateRow]))[0] : null;
+}
+
 // ── Our own challans (mig 252) ────────────────────────────────────
 
 const asChallan = (r: unknown) =>

@@ -23,7 +23,7 @@ import { redirect } from "next/navigation";
 import { requireAuth } from "@/lib/auth";
 import { canAuditGate, canUseGate } from "@/lib/gate-access";
 import { GateClient } from "./gate-client";
-import { loadFeed, loadPendingOut } from "./_data";
+import { loadFeed, loadPendingOut, loadToCheck } from "./_data";
 
 export const dynamic = "force-dynamic";
 /** The photo is read in after(), on this route's clock. */
@@ -44,13 +44,16 @@ export default async function GatePage() {
   if (!canUseGate(profile)) redirect("/");
 
   const audit = canAuditGate(profile);
-  const [feed, pending] = await Promise.all([loadFeed(), audit ? loadPendingOut() : []]);
+  const [feed, pending, toCheck] = await Promise.all([
+    loadFeed(), audit ? loadPendingOut() : [], audit ? loadToCheck() : [],
+  ]);
 
   return (
     <GateClient
       initial={feed.cards}
       initialMore={feed.more}
       pending={pending}
+      toCheck={toCheck}
       canAudit={audit}
       myId={profile.id}
     />

@@ -9,10 +9,13 @@ import { shrinkImage } from "@/lib/compress-image";
 import { readQr } from "@/lib/read-qr";
 import { findChallanNo, GATE_BUCKET, type GateCard, type GateDirection } from "@/lib/gate";
 import { GateEditSheet } from "./gate-edit-sheet";
+import { EntryDetail, EntryRow, isReading, KeeperCard } from "./gate-entry";
+import { Icon, type IconName } from "./gate-icons";
 import { GateStyles } from "./gate-styles";
 import {
   clearProblemsAction,
   deleteCrossingAction,
+  loadCardAction,
   loadMoreAction,
   prepareGateUploadAction,
   recordCrossingAction,
@@ -26,6 +29,10 @@ import {
 // of item going out."
 //
 // So there is not one text field on this screen for the man at the gate.
+//
+// The office gets the same feed as a list with the photo beside it: its
+// job is to compare the paper with what was read off it, and that is one
+// look, not four presses.
 
 type Kind = "challan" | "goods";
 type Shot = { id: string; kind: Kind; preview: string };
@@ -34,8 +41,6 @@ type Shot = { id: string; kind: Kind; preview: string };
 // differs between the two is a hydration error as well as a wrong time.
 const IST = "Asia/Kolkata";
 const dayKey = (d: string | Date) => new Date(d).toLocaleDateString("en-CA", { timeZone: IST });
-const clock = (iso: string) =>
-  new Date(iso).toLocaleTimeString("en-IN", { timeZone: IST, hour: "numeric", minute: "2-digit" });
 
 function dayLabel(iso: string): string {
   const k = dayKey(iso);
@@ -48,19 +53,23 @@ export function GateClient({
   initial,
   initialMore,
   pending,
+  toCheck,
   canAudit,
   myId,
 }: {
   initial: GateCard[];
   initialMore: boolean;
   pending: GateCard[];
+  toCheck: GateCard[];
   canAudit: boolean;
   myId: string;
 }) {
   const router = useRouter();
   const [older, setOlder] = useState<GateCard[]>([]);
   const [more, setMore] = useState(initialMore);
-  const [onlyPending, setOnlyPending] = useState(false);
+  const [tab, setTab] = useState<"all" | "check" | "out">("all");
+  /** Pressed by hand. With nothing pressed a wide screen shows the first. */
+  const [picked, setPicked] = useState<string | null>(null);
   const [sheet, setSheet] = useState<GateDirection | null>(null);
   const [shots, setShots] = useState<Shot[]>([]);
   const [qr, setQr] = useState<string | null>(null);
@@ -72,7 +81,7 @@ export function GateClient({
 
   const challanCam = useRef<HTMLInputElement | null>(null);
   const goodsCam = useRef<HTMLInputElement | null>(null);
-  const feedRef = useRef<HTMLDivElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
   /** The shrunk file and its upload, per shot. The upload starts the
    *  moment the photo is taken, so Send has little left to wait for. */
   const files = useRef(new Map<string, { file: Promise<File>; path: Promise<string> }>());
@@ -86,9 +95,7 @@ export function GateClient({
 
   // While a photo is still being read, look again every few seconds.
   // Gives up after three minutes: that read is not coming back.
-  const reading = initial.some(
-    (c) => c.read_status === "pending" && Date.now() - Date.parse(c.created_at) < 180_000,
-  );
+  const reading = initial.some(isReading);
   useEffect(() => {
     if (!reading) return;
     const t = setInterval(() => router.refresh(), 5000);
@@ -96,10 +103,30 @@ export function GateClient({
   }, [reading, router]);
 
   const all = useMemo(() => {
-    if (onlyPending) return pending;
+    if (tab === "out") return pending;
+    if (tab === "check") return toCheck;
     const known = new Set(initial.map((c) => c.id));
     return [...initial, ...older.filter((c) => !known.has(c.id))];
-  }, [initial, older, onlyPending, pending]);
+  }, [initial, older, tab, pending, toCheck]);
+
+  const open = all.find((c) => c.id === picked) ?? null;
+  const side = open ?? all[0] ?? null;
+
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (zoom) setZoom(null);
+      else if (!editing && !sheet) setPicked(null);
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [zoom, editing, sheet]);
+
+  /** Older pages live only in this screen, so a refresh misses them. */
+  const renew = useCallback(async (id: string) => {
+    const fresh = await loadCardAction(id).catch(() => null);
+    if (fresh) setOlder((o) => o.map((c) => (c.id === id ? fresh : c)));
+  }, []);
 
   // ── Taking the photos ───────────────────────────────────────────
   const upload = useCallback(async (file: File): Promise<string> => {
@@ -191,7 +218,7 @@ export function GateClient({
       setTimeout(() => setSent(null), 2600);
       closeSheet();
       router.refresh();
-      feedRef.current?.scrollTo({ top: 0 });
+      listRef.current?.scrollTo({ top: 0 });
     } catch {
       setErr("The photo did not go. Check the internet and press Send again.");
     } finally {
@@ -201,13 +228,14 @@ export function GateClient({
 
   // ── The feed's own buttons ──────────────────────────────────────
   const run = useCallback(
-    async (job: () => Promise<{ ok: boolean; error?: string }>) => {
+    async (job: () => Promise<{ ok: boolean; error?: string }>, id?: string) => {
       setBusy(true);
       setErr(null);
       try {
         const res = await job();
         if (!res.ok) setErr(res.error ?? "That did not work.");
         router.refresh();
+        if (id && older.some((c) => c.id === id)) await renew(id);
         return res.ok;
       } catch {
         setErr("No connection. Try again.");
@@ -216,7 +244,7 @@ export function GateClient({
         setBusy(false);
       }
     },
-    [router],
+    [router, older, renew],
   );
 
   const remove = async (id: string) => {
@@ -230,7 +258,7 @@ export function GateClient({
     const fd = new FormData();
     fd.set("id", id);
     fd.set("returned", returned ? "1" : "0");
-    void run(() => setReturnedAction(fd));
+    void run(() => setReturnedAction(fd), id);
   };
 
   const loadOlder = () =>
@@ -246,43 +274,54 @@ export function GateClient({
   const canRemove = (c: GateCard) =>
     canAudit || (c.recorded_by === myId && Date.now() - Date.parse(c.created_at) < 10 * 60 * 1000);
 
-  const thumbs = (c: GateCard) =>
-    [...c.photos, ...c.goods].map((p) =>
-      p.url ? (
-        /* eslint-disable-next-line @next/next/no-img-element */
-        <img key={p.path} className="gt-shot" src={p.url} alt="Photo" onClick={() => setZoom(p.url)} />
-      ) : null,
-    );
-
-  const tile = (kind: Kind, icon: string, label: string) => {
+  /** One big square per photo: he should SEE whether it came out sharp. */
+  const tile = (kind: Kind, icon: IconName, label: string, hindi: string) => {
     const mine = shots.filter((s) => s.kind === kind);
-    const open = () => (kind === "challan" ? challanCam : goodsCam).current?.click();
+    const last = mine[mine.length - 1];
+    const shoot = () => (kind === "challan" ? challanCam : goodsCam).current?.click();
     return (
-      <div className={`gt-tile${mine.length ? " gt-tile--on" : ""}`}>
-        <button type="button" className="gt-tile-go" onClick={open} disabled={busy}>
-          <span className="gt-tile-i" aria-hidden>{mine.length ? "✓" : icon}</span>
-          <span>{label}</span>
-          {mine.length ? <span className="gt-tile-more">＋ Add another</span> : null}
-        </button>
-        {mine.length ? (
-          <div className="gt-shots gt-tile-shots">
-            {mine.map((s) => (
-              <span key={s.id} className="gt-thumb">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img className="gt-shot" src={s.preview} alt={label} />
-                <button type="button" aria-label="Remove photo" onClick={() => dropShot(s)} disabled={busy}>×</button>
-              </span>
-            ))}
-          </div>
-        ) : null}
+      <div className={`gt-tile${last ? " gt-tile--on" : ""}`}>
+        {last ? (
+          <>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={last.preview} alt={label} />
+            <button type="button" className="gt-tile-x" aria-label="Remove photo" onClick={() => dropShot(last)} disabled={busy}><Icon name="close" size={20} /></button>
+            <span className="gt-tile-ok"><Icon name="check" size={16} />{mine.length > 1 ? mine.length : null}</span>
+            <button type="button" className="gt-tile-add" onClick={shoot} disabled={busy}><Icon name="plus" size={18} /> Add</button>
+          </>
+        ) : (
+          <button type="button" className="gt-tile-go" onClick={shoot} disabled={busy} aria-label={label}>
+            <span className="gt-tile-i"><Icon name={icon} size={34} /></span>
+            <b>{label}</b>
+            <span>{hindi}</span>
+          </button>
+        )}
       </div>
     );
   };
 
+  const go = (d: GateDirection) => {
+    setSheet(d);
+    setErr(null);
+    challanCam.current?.click();
+  };
+  const goBtn = (d: GateDirection) => (
+    <button key={d} type="button" className={`gt-go gt-go--${d}`} onClick={() => go(d)}>
+      <Icon name={d} size={24} />
+      <span><b>{d === "out" ? "Exit" : "Entry"}</b><small>{d === "out" ? "बाहर" : "अंदर"}</small></span>
+    </button>
+  );
+  const tabBtn = (id: typeof tab, label: string, n?: number) => (
+    <button key={id} type="button" className={`gt-tab${tab === id ? " gt-tab--on" : ""}`} aria-pressed={tab === id}
+      onClick={() => { setTab(id); setPicked(null); listRef.current?.scrollTo({ top: 0 }); }}>
+      {label}{n ? <span className={`gt-n gt-n--${id}`}>{n}</span> : null}
+    </button>
+  );
+
   let seenDay = "";
 
   return (
-    <div className="gt allow-portrait">
+    <div className={`gt allow-portrait ${canAudit ? "gt--office" : "gt--keeper"}`}>
       <GateStyles />
 
       {/* Always mounted, so pressing Exit can open the camera straight
@@ -294,150 +333,102 @@ export function GateClient({
 
       {canAudit ? (
         <div className="gt-top">
-          <div className="gt-title">Gate register</div>
-          <div className="gt-gap" />
-          {pending.length > 0 ? (
-            <button
-              type="button"
-              className={`gt-pill gt-pill--warn${onlyPending ? " gt-pill--on" : ""}`}
-              onClick={() => setOnlyPending((v) => !v)}
-            >
-              {pending.length} still out
-            </button>
-          ) : null}
-          <Link className="gt-pill" href="/gate/challans">Challans</Link>
-          <a className="gt-icon" href="/api/gate/export" title="Download this month as Excel">⬇</a>
+          <h1 className="gt-title">Gate register</h1>
+          <div className="gt-tabs">
+            {tabBtn("all", "All")}
+            {tabBtn("check", "To check", toCheck.length)}
+            {tabBtn("out", "Outside", pending.length)}
+          </div>
+          <div className="gt-links">
+            <Link className="gt-btn" href="/gate/challans"><Icon name="list" size={16} /> Challans</Link>
+            <a className="gt-btn" href="/api/gate/export" title="Download this month as Excel"><Icon name="down" size={16} /> Excel</a>
+          </div>
+          <div className="gt-top-go">{(["out", "in"] as const).map(goBtn)}</div>
         </div>
       ) : null}
 
-      <div className="gt-feed" ref={feedRef}>
-        {err && !sheet && !editing ? <div className="gt-err">{err}</div> : null}
-        {all.length === 0 ? (
-          <div className="gt-empty">
-            <div style={{ fontSize: 34 }} aria-hidden>📷</div>
-            <div className="gt-empty-h">{onlyPending ? "Nothing is outside" : "No entries yet"}</div>
-          </div>
-        ) : (
-          <>
-            {all.map((c) => {
-              const k = dayKey(c.moved_at);
-              const head = k !== seenDay;
-              seenDay = k;
-              const meta = [c.challan_no, c.vehicle_no].filter(Boolean).join(" · ");
-              return (
-                <div key={c.id} style={{ display: "contents" }}>
-                  {head ? <div className="gt-day">{dayLabel(c.moved_at)}</div> : null}
-                  <div className={`gt-row gt-row--${c.direction}`}>
-                    <div className="gt-bub">
-                      <div className="gt-bub-head">
-                        <span className="gt-arrow">{c.direction === "out" ? "↗ EXIT" : "↙ ENTRY"}</span>
-                        <span className="gt-clock">{clock(c.moved_at)}</span>
-                        {c.party ? <span className="gt-party">{c.party}</span> : null}
-                      </div>
-                      {meta ? <div className="gt-meta">{meta}</div> : null}
-                      {c.items.length ? (
-                        <div className="gt-items">
-                          {c.items.map((it, i) => (
-                            <div key={i} className="gt-item">
-                              <span className="gt-item-q">{it.code ?? `${it.qty ?? "—"}${it.unit ? ` ${it.unit}` : ""}`}</span>
-                              <span className="gt-item-n">
-                                {it.name}
-                                {it.remark ? <span className="gt-item-r"> · {it.remark}</span> : null}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      ) : null}
-                      {/* A tick and a question mark: readable without reading. */}
-                      {c.slip?.length ? (
-                        <div className="gt-score">
-                          <span className="gt-score-ok">✓ {c.slip.filter((l) => l.state === "back").length}</span>
-                          {c.slip.some((l) => l.state !== "back") ? (
-                            <span className="gt-score-no">? {c.slip.filter((l) => l.state !== "back").length}</span>
-                          ) : null}
-                        </div>
-                      ) : null}
-                      {c.note ? <div className="gt-note">{c.note}</div> : null}
-                      <div className="gt-shots">{thumbs(c)}</div>
-
-                      {canAudit && c.read_status === "pending" ? <div className="gt-hint">Reading the photo…</div> : null}
-                      {canAudit && c.problems.length ? (
-                        <div className="gt-prob">
-                          {c.problems.map((p, i) => <div key={i}>⚠ {p}</div>)}
-                        </div>
-                      ) : null}
-
-                      <div className="gt-foot">
-                        {canAudit ? (
-                          <>
-                            {c.challan_id ? <Link className="gt-act" href={`/gate/challans/${c.challan_id}`}>Open challan</Link> : null}
-                            <button type="button" className="gt-act" onClick={() => setEditing(c)}>Correct</button>
-                            {c.problems.length ? (
-                              <button type="button" className="gt-act" disabled={busy} onClick={() => run(() => clearProblemsAction(c.id))}>OK, checked</button>
-                            ) : null}
-                            {c.read_status !== "done" || (c.direction === "in" && c.problems.length) ? (
-                              <button type="button" className="gt-act" disabled={busy} onClick={() => run(() => rereadAction(c.id))}>Read again</button>
-                            ) : null}
-                            {c.direction === "out" && !c.challan_id ? (
-                              <button type="button" className="gt-act" disabled={busy} onClick={() => markReturned(c.id, !c.closed_at)}>
-                                {c.closed_at ? "✓ Returned" : "Mark returned"}
-                              </button>
-                            ) : null}
-                            {c.by_name ? <span>{c.by_name}</span> : null}
-                          </>
-                        ) : null}
-                        {canRemove(c) ? (
-                          <button type="button" className="gt-act" disabled={busy} onClick={() => remove(c.id)}>Remove</button>
-                        ) : null}
-                      </div>
-                    </div>
+      <div className="gt-room">
+        <div className="gt-feed" ref={listRef}>
+          {err && !sheet && !editing ? <div className="gt-err">{err}</div> : null}
+          {all.length === 0 ? (
+            <div className="gt-empty">
+              <span className="gt-empty-i"><Icon name={tab === "check" ? "check" : tab === "out" ? "box" : "camera"} size={30} /></span>
+              <div className="gt-empty-h">{tab === "check" ? "Nothing to check" : tab === "out" ? "Nothing is outside" : "No entries yet"}</div>
+              {tab === "all" ? <div className="gt-empty-p">Press Exit or Entry and take a photo.</div> : null}
+            </div>
+          ) : (
+            <>
+              {all.map((c) => {
+                const k = dayKey(c.moved_at);
+                const head = k !== seenDay;
+                seenDay = k;
+                return (
+                  <div key={c.id} style={{ display: "contents" }}>
+                    {head ? <div className="gt-day" suppressHydrationWarning>{dayLabel(c.moved_at)}</div> : null}
+                    {canAudit ? (
+                      <EntryRow c={c} on={side?.id === c.id} onOpen={() => setPicked(c.id)} />
+                    ) : (
+                      <KeeperCard c={c} busy={busy} onZoom={setZoom} onRemove={canRemove(c) ? () => remove(c.id) : null} />
+                    )}
                   </div>
-                </div>
-              );
-            })}
-            {more && !onlyPending ? (
-              <button type="button" className="gt-more" onClick={loadOlder} disabled={busy}>Older entries</button>
-            ) : null}
+                );
+              })}
+              {more && tab === "all" ? (
+                <button type="button" className="gt-more" onClick={loadOlder} disabled={busy}>Older entries</button>
+              ) : null}
+            </>
+          )}
+        </div>
+
+        {canAudit && side ? (
+          <>
+            {open ? <div className="gt-shade" onClick={() => setPicked(null)} /> : null}
+            <aside className={`gt-side${open ? " gt-side--open" : ""}`} aria-label="Entry details">
+              <EntryDetail
+                key={side.id}
+                c={side}
+                busy={busy}
+                does={{
+                  correct: () => setEditing(side),
+                  ok: () => void run(() => clearProblemsAction(side.id), side.id),
+                  reread: () => void run(() => rereadAction(side.id), side.id),
+                  returned: (v) => markReturned(side.id, v),
+                  remove: canRemove(side) ? () => void remove(side.id) : null,
+                  zoom: setZoom,
+                  close: () => setPicked(null),
+                }}
+              />
+            </aside>
           </>
-        )}
+        ) : null}
       </div>
 
-      {sent ? <div className="gt-sent" role="status">✓ {sent === "out" ? "Exit" : "Entry"} saved</div> : null}
+      {sent ? <div className="gt-sent" role="status"><Icon name="check" size={22} /> {sent === "out" ? "Exit" : "Entry"} saved</div> : null}
 
-      <div className="gt-bar">
-        {(["out", "in"] as const).map((d) => (
-          <button
-            key={d}
-            type="button"
-            className={`gt-go gt-go--${d}`}
-            onClick={() => {
-              setSheet(d);
-              setErr(null);
-              challanCam.current?.click();
-            }}
-          >
-            {d === "out" ? "↗ Exit" : "↙ Entry"}
-          </button>
-        ))}
-      </div>
+      <div className="gt-bar">{(["out", "in"] as const).map(goBtn)}</div>
 
       {sheet ? (
         <div className="gt-scrim">
           <div className="gt-sheet" data-kbd-off role="dialog" aria-label={sheet === "out" ? "Exit" : "Entry"}>
             <div className={`gt-sheet-top gt-sheet-top--${sheet}`}>
-              <div className="gt-sheet-title">{sheet === "out" ? "↗ Exit" : "↙ Entry"}</div>
+              <span className={`gt-dir gt-dir--${sheet}`}><Icon name={sheet} size={20} /></span>
+              <div className="gt-sheet-title">{sheet === "out" ? "Exit" : "Entry"} <small>{sheet === "out" ? "बाहर" : "अंदर"}</small></div>
               <div className="gt-gap" />
-              <button type="button" className="gt-icon" aria-label="Close" onClick={closeSheet} disabled={busy}>×</button>
+              <button type="button" className="gt-icon" aria-label="Close" onClick={closeSheet} disabled={busy}><Icon name="close" /></button>
             </div>
             <div className="gt-sheet-body">
-              {sheet === "out" ? tile("challan", "📄", "Challan photo") : tile("challan", "📝", "Code paper photo")}
-              {qr ? <div className="gt-qr">✓ {qr}</div> : null}
-              {tile("goods", "📦", "Item photo")}
+              <div className="gt-tiles">
+                {sheet === "out"
+                  ? tile("challan", "paper", "Challan", "चालान की फोटो")
+                  : tile("challan", "pen", "Code paper", "कोड की पर्ची")}
+                {tile("goods", "box", "Item", "सामान की फोटो")}
+              </div>
+              {qr ? <div className="gt-qr"><Icon name="check" size={16} /> {qr}</div> : null}
               {err ? <div className="gt-err">{err}</div> : null}
             </div>
             <div className="gt-sheet-foot">
               <button type="button" className={`gt-send gt-send--${sheet}`} onClick={send} disabled={busy || !shots.length}>
-                {busy ? "Sending…" : "Send"}
+                {busy ? "Sending…" : "Send · भेजें"}
               </button>
             </div>
           </div>
@@ -449,8 +440,10 @@ export function GateClient({
           card={editing}
           onClose={() => setEditing(null)}
           onSaved={() => {
+            const id = editing.id;
             setEditing(null);
             router.refresh();
+            if (older.some((c) => c.id === id)) void renew(id);
           }}
         />
       ) : null}
@@ -459,6 +452,7 @@ export function GateClient({
         <div className="gt-lightbox" onClick={() => setZoom(null)}>
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src={zoom} alt="Photo" />
+          <button type="button" className="gt-lightbox-x" aria-label="Close"><Icon name="close" size={24} /></button>
         </div>
       ) : null}
     </div>
