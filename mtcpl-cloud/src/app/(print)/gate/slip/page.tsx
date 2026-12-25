@@ -1,10 +1,13 @@
 /**
  * Blank entry slips (mig 253). Two to an A4 page, cut across the middle.
  *
- * For a man who can copy a code off a stone and nothing more. One box
- * per character, because separate characters are what a photograph can
- * be read from; joined-up writing is not. Every slab code in the system
- * fits 6 letters, 4 digits and 2 digits.
+ * For someone who can copy a code off a stone and nothing more. One
+ * unbroken line of boxes, filled from the left exactly as the stone
+ * shows it, dashes and all. The first slip split it into temple, number
+ * and piece; Daksh: "the filling person will be confused". Separate
+ * characters are still what a photograph is read from best, hence boxes.
+ * 14 fits the longest code there is: 6 letters, 4 digits, 2 digits and
+ * the two dashes.
  *
  * No printed example: a code printed on the form could be read as one.
  */
@@ -19,7 +22,7 @@ export const dynamic = "force-dynamic";
 export const metadata = { title: "Entry slips · MTCPL" };
 
 const ROWS = 9;
-const boxes = (n: number) => Array.from({ length: n }, (_, i) => <i key={i} />);
+const BOXES = 14;
 
 function Slip() {
   return (
@@ -30,17 +33,13 @@ function Slip() {
       </div>
       <div className="row cap">
         <span className="n" />
-        <span className="g6">मंदिर / Temple</span><span className="d" />
-        <span className="g4">नंबर / Number</span><span className="d" />
-        <span className="g2">पीस / Piece</span>
+        <span className="code">कोड / Code</span>
         <span className="bk">टूटा / Broken</span>
       </div>
       {Array.from({ length: ROWS }, (_, r) => (
         <div key={r} className="row">
           <span className="n">{r + 1}</span>
-          <span className="g6">{boxes(6)}</span><span className="d">–</span>
-          <span className="g4">{boxes(4)}</span><span className="d">–</span>
-          <span className="g2">{boxes(2)}</span>
+          <span className="code">{Array.from({ length: BOXES }, (_, i) => <i key={i} />)}</span>
           <span className="bk"><i /></span>
         </div>
       ))}
@@ -66,11 +65,9 @@ body { font-family: -apple-system, "Segoe UI", "Noto Sans Devanagari", Arial, sa
 .row { display: flex; align-items: center; height: 11.9mm; }
 .row.cap { height: 6mm; font-size: 11px; font-weight: 700; text-align: center; }
 .n { width: 8mm; font-size: 12px; color: #555; }
-.g6 { width: 63mm; } .g4 { width: 42mm; } .g2 { width: 21mm; }
-.g6, .g4, .g2 { display: flex; justify-content: center; }
-.d { width: 6mm; text-align: center; font-weight: 800; }
+.code { display: flex; justify-content: center; width: 148mm; }
 .row i { width: 10.5mm; height: 10.2mm; border: 1px solid #555; margin-left: -1px; display: block; }
-.bk { width: 26mm; margin-left: auto; display: flex; justify-content: center; }
+.bk { width: 26mm; margin-left: auto; white-space: nowrap; display: flex; justify-content: center; }
 @media print {
   @page { size: A4 portrait; margin: 8mm 10mm; }
   body { background: #fff; }

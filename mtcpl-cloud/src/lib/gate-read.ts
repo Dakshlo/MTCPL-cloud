@@ -51,7 +51,7 @@ const SCHEMA = {
       items: {
         type: "object",
         properties: {
-          code: { type: "string", description: "Exactly as written, e.g. ROHTAK-0566-19 or 0566-19. Use - between the groups" },
+          code: { type: "string", description: "As written, e.g. ROHTAK-0566-19 or 0566-19. Put - where a dash or an empty box separates the groups; if nothing does, run them together: ROHTAK056619" },
           broken: { type: "boolean", description: "True only if the BROKEN box beside this code is marked, or broken / टूटा is written beside it" },
           clear: { type: "boolean", description: "False if any character could be read as another one" },
         },
@@ -98,8 +98,10 @@ Report only what is on the paper.
 - Some challans have columns headed ALL BACK, CAME BACK, BROKEN and
   MISSING, filled in by hand. Report a mark only when you can see ink in
   that box. An empty box is false or null, never an assumption.
-- Stone codes: an entry slip is a form with one box per character, or
-  just a scrap of paper with codes written on it. A code is a temple
+- Stone codes: an entry slip is a form with one line of small boxes per
+  code, one character to a box, or just a scrap of paper with codes
+  written on it. The dashes may be written, left as an empty box, or
+  missing altogether; box borders are not dashes and not the digit 1. A code is a temple
   name of up to 6 letters, then 4 digits, then usually 1 or 2 more
   digits: ROHTAK-0566-19. The temple name may be left out: 0566-19.
   Put every handwritten one in "written_codes" and nowhere else; a slip

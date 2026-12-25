@@ -63,6 +63,10 @@ const NAV_BUDGET_MS = 30_000;
 /** A server action re-renders in place; if it has not finished in this
  *  long, the bar is almost certainly stuck rather than busy. */
 const ACTION_BUDGET_MS = 6_000;
+/** A file (Excel, PDF) is handed over by an /api/ route: the page stays
+ *  where it is and nothing ever says "done". Pressing the gate's ⬇ held
+ *  the bar for the whole navigation budget, 30 s. Just say "heard you". */
+const DOWNLOAD_BUDGET_MS = 2_000;
 /** Grace before the user's own interaction is allowed to clear the bar,
  *  so the click that raised it cannot immediately cancel it. */
 const RELEASE_AFTER_MS = 900;
@@ -136,6 +140,10 @@ export function NavigationProgress() {
           dest.pathname === window.location.pathname &&
           dest.search === window.location.search
         ) {
+          return;
+        }
+        if (dest.pathname.startsWith("/api/")) {
+          startSoon(DOWNLOAD_BUDGET_MS);
           return;
         }
       } catch {
