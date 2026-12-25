@@ -177,11 +177,10 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   // I typed /accounts as a gate keeper and got the Finance shell with
   // an empty page under it and nothing to click back to.
   //
-  // So one rule here, where every page in the group passes. /profile
-  // stays open because the topbar links to it; everything else goes
-  // home. Scoped to the role, so no other gate in the app changes.
+  // So one rule here, where every page in the group passes: he has
+  // exactly one page (the office's /gate/challans included). Scoped to the role, so no other gate in the app changes.
   if (profile.role === "gate_keeper") {
-    const ok = pathname === "/gate" || pathname.startsWith("/gate/") || pathname.startsWith("/profile");
+    const ok = pathname === "/gate";
     if (!ok) {
       redirect("/gate");
     }
@@ -713,8 +712,18 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   const storekeeperDrawer =
     profile.role === "slab_transfer" || profile.role === "storekeeper" || profile.role === "dispatch";
 
+  // Mig 252 — the gate keeper has one page, so he has no menu at all.
+  // Daksh: "remove all written things, signed in as, gate keeper. just
+  // reload and signout option." Not rendering the sidebar also ends the
+  // CNC Tools row he was seeing: that came from a tool-store flag still
+  // on his profile from an earlier job, and a flag beats a role there.
+  const gateOnly = profile.role === "gate_keeper";
+
   return (
-    <div className={`app-shell${storekeeperDrawer ? " storekeeper-drawer" : ""}`}>
+    <div
+      className={`app-shell${storekeeperDrawer ? " storekeeper-drawer" : ""}`}
+      style={gateOnly ? { gridTemplateColumns: "minmax(0, 1fr)" } : undefined}
+    >
       {/* Daksh May 2026 — rotate-to-landscape prompt. CSS-only;
           renders nothing on desktop or in landscape orientation.
           On a phone in portrait, the .rotate-prompt CSS media
@@ -782,6 +791,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
               : profile.idle_logout_minutes
         }
       />
+      {gateOnly ? null : (
       <Sidebar
         displayName={displayName}
         role={profile.role}
@@ -793,6 +803,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
         cancelledSlabAlert={templeCancelAlert}
         approvalCount={invoiceApprovalBadge ?? 0}
       />
+      )}
 
       <main className="main-shell">
         {/* Developer maintenance-bypass banner. Only renders when the
@@ -854,6 +865,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
               pills, a hairline divider, then the small icon controls.
               The Messenger pill and the notification bell are gone —
               see the note further down. */}
+          {gateOnly ? null : (
           <div className="topbar-left">
             {/* Daksh May 2026 — link still goes to /profile but the page
                 itself is read-only for non-devs (some role gates key off
@@ -910,7 +922,8 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
               } as Record<string, string>)[profile.role] ?? profile.role.replace(/_/g, " ").toUpperCase()}
             </span>
           </div>
-          <div className="topbar-right">
+          )}
+          <div className="topbar-right" style={gateOnly ? { marginLeft: "auto" } : undefined}>
             {/* ID Lookup quick-access dropdown — sits to the left of
                 the Tasks pill. The pill is always labelled "Find ID";
                 its search panel adapts to the active department so
@@ -1007,7 +1020,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
                 to everybody, but he is confined to /gate, so the pill would
                 be a button that bounces him straight back. */}
             {diaryBadge && profile.role !== "gate_keeper" && <TopbarDiaryBadge count={diaryBadge.count} items={diaryBadge.items} canNotes={canUseNotes(profile)} canDay={canUseWorkLog(profile)} />}
-            <TopbarTasksBadge items={buildTopbarTaskItems({
+            {gateOnly ? null : <TopbarTasksBadge items={buildTopbarTaskItems({
               approvalsBadge,
               billsAuditBadge,
               payTodayBadge,
@@ -1026,7 +1039,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
               invoiceApprovalBadge,
               salaryApprovalBadge,
               ownerView: ["owner", "developer"].includes(profile.role),
-            })} />
+            })} />}
 
             {/* Aug 2026 (Daksh) — the Messenger pill and the
                 NotificationBell were both removed from the topbar.
@@ -1036,7 +1049,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
                 ever wanted back. */}
             {/* hairline: working pills to the left of it, small
                 icon controls to the right */}
-            <span className="topbar-div" aria-hidden="true" />
+            {gateOnly ? null : <span className="topbar-div" aria-hidden="true" />}
             <TopbarRefreshButton />
             {SETTINGS_ROLES.includes(profile.role) && (
               <Link href="/settings" className="topbar-settings-btn" title="Settings">

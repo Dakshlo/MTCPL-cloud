@@ -1,19 +1,20 @@
 "use server";
 
-// Writes for the gate register (mig 250).
+// Writes for the gate register (mig 250, photo-only since mig 252).
 //
 // gate_movements carries RLS with no policies, so the checks in here
 // ARE the access control — there is nothing behind them. Every action
-// starts with requireAuth() and then canUseGate / canAuditGate, because
-// the gate is a per-person flag and not a role (see lib/gate-access).
+// starts with requireAuth() and then canUseGate / canAuditGate.
 
 import { revalidatePath } from "next/cache";
+import { after } from "next/server";
 
 import { requireAuth } from "@/lib/auth";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { canAuditGate, canUseGate } from "@/lib/gate-access";
+import { findChallan, readMovement, syncChallan } from "@/lib/gate-read";
+import { findChallanNo, GATE_BUCKET, readItems, type GateCard, type GateItem } from "@/lib/gate";
 import { loadFeed } from "./_data";
-import { GATE_BUCKET, readItems, type GateCard, type GateDirection, type GateItem } from "@/lib/gate";
 
 type Ok<T> = { ok: true } & T;
 type Err = { ok: false; error: string };
@@ -21,11 +22,14 @@ type Err = { ok: false; error: string };
 const txt = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
 const orNull = (v: string) => (v ? v : null);
 
-/** How long a gate man may take back something he just wrote.
+/** How long a gate man may take back something he just sent.
  *  The same ten minutes the work diary gives (mig 201). */
 const UNSEND_MS = 10 * 60 * 1000;
 
-/** Parse the items the composer sends, and keep only real lines. */
+/** Exactly what prepareGateUploadAction hands out. Anything else in a
+ *  photo list did not come from an upload we prepared. */
+const PATH = /^\d{4}-\d{2}-\d{2}\/[0-9a-f-]{36}-[A-Za-z0-9._-]+$/;
+
 function parseItems(raw: string): GateItem[] {
   try {
     return readItems(JSON.parse(raw || "[]"));
@@ -34,107 +38,76 @@ function parseItems(raw: string): GateItem[] {
   }
 }
 
-/**
- * Prepare direct uploads: the photographs go browser → storage and
- * never through this server. A gate man is on a phone on factory wifi
- * and a challan photo is 3–4 MB.
- */
-export async function prepareGateUploadAction(
-  formData: FormData,
-): Promise<Ok<{ uploads: Array<{ name: string; path: string; token: string }> }> | Err> {
-  const { profile } = await requireAuth();
-  if (!canUseGate(profile)) return { ok: false, error: "Not allowed." };
-  const admin = createAdminSupabaseClient();
-
-  let names: Array<{ name: string }> = [];
+function parsePaths(raw: string): string[] {
   try {
-    const raw = JSON.parse(txt(formData, "names") || "[]");
-    if (Array.isArray(raw)) names = raw.filter((n) => n && typeof n.name === "string");
-  } catch { /* ignore */ }
-  if (!names.length) return { ok: false, error: "No photo to send." };
-  if (names.length > 12) return { ok: false, error: "Twelve pages at a time." };
-
-  const day = new Date(Date.now() + 5.5 * 3_600_000).toISOString().slice(0, 10);
-  const uploads: Array<{ name: string; path: string; token: string }> = [];
-  for (const n of names) {
-    const safe = n.name.replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 100) || "challan";
-    const path = `${day}/${crypto.randomUUID()}-${safe}`;
-    const { data, error } = await admin.storage.from(GATE_BUCKET).createSignedUploadUrl(path);
-    if (error || !data) return { ok: false, error: error?.message || "Could not prepare the upload." };
-    uploads.push({ name: n.name, path, token: data.token });
+    const v = JSON.parse(raw || "[]");
+    return Array.isArray(v) ? v.filter((p) => typeof p === "string" && PATH.test(p)).slice(0, 12) : [];
+  } catch {
+    return [];
   }
-  return { ok: true, uploads };
+}
+
+function refreshGate() {
+  revalidatePath("/gate");
+  revalidatePath("/gate/challans", "layout");
 }
 
 /**
- * Record a crossing.
+ * Prepare one direct upload: photographs go browser → storage and never
+ * through this server.
+ */
+export async function prepareGateUploadAction(
+  name: string,
+): Promise<Ok<{ path: string; token: string }> | Err> {
+  const { profile } = await requireAuth();
+  if (!canUseGate(profile)) return { ok: false, error: "Not allowed." };
+
+  const day = new Date(Date.now() + 5.5 * 3_600_000).toISOString().slice(0, 10);
+  const safe = String(name ?? "").replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 100) || "photo.jpg";
+  const path = `${day}/${crypto.randomUUID()}-${safe}`;
+  const { data, error } = await createAdminSupabaseClient()
+    .storage.from(GATE_BUCKET)
+    .createSignedUploadUrl(path);
+  if (error || !data) return { ok: false, error: error?.message || "Could not prepare the upload." };
+  return { ok: true, path, token: data.token };
+}
+
+/**
+ * Record a crossing from photographs alone.
  *
- * `closes_id` is how an 'in' says which 'out' it brings back. It is
- * stamped onto the 'out' row as well, so "what is still outside the
- * gate" stays one indexed query — see the note in mig 250.
+ * It is saved, with its time, before anybody reads anything. If the QR
+ * on the paper named one of our own challans the exit or entry lands on
+ * that challan here and now; everything slower happens in after().
  */
 export async function recordCrossingAction(formData: FormData): Promise<Ok<{ id: string }> | Err> {
   const { profile } = await requireAuth();
   if (!canUseGate(profile)) return { ok: false, error: "Not allowed." };
   const admin = createAdminSupabaseClient();
 
-  const direction = txt(formData, "direction") as GateDirection;
-  if (direction !== "out" && direction !== "in") {
-    return { ok: false, error: "Say whether it is going out or coming in." };
-  }
+  const direction = txt(formData, "direction");
+  if (direction !== "out" && direction !== "in") return { ok: false, error: "Exit or entry?" };
 
-  const party = txt(formData, "party").slice(0, 160);
-  if (!party) return { ok: false, error: direction === "out" ? "Who is it going to?" : "Who is it coming from?" };
+  const photos = parsePaths(txt(formData, "photo_paths"));
+  const goods = parsePaths(txt(formData, "goods_paths"));
+  if (!photos.length && !goods.length) return { ok: false, error: "Take a photo first." };
 
-  const items = parseItems(txt(formData, "items"));
-  if (!items.length) return { ok: false, error: "Write down at least one item." };
-
-  // A crossing time the gate man can correct: he may be writing up
-  // yesterday evening. Anything unparseable falls back to now rather
-  // than refusing the entry.
-  const movedRaw = txt(formData, "moved_at");
-  let movedAt = new Date();
-  if (movedRaw) {
-    const d = new Date(movedRaw);
-    if (!Number.isNaN(d.getTime())) movedAt = d;
-  }
-  // Never the future: a gate records what has happened.
-  if (movedAt.getTime() > Date.now() + 60_000) movedAt = new Date();
-
-  let photoPaths: string[] = [];
-  try {
-    const raw = JSON.parse(txt(formData, "photo_paths") || "[]");
-    if (Array.isArray(raw)) photoPaths = raw.filter((p) => typeof p === "string").slice(0, 12);
-  } catch { /* ignore */ }
-
-  const closesId = orNull(txt(formData, "closes_id"));
-  if (closesId && direction !== "in") {
-    return { ok: false, error: "Only something coming in can close an outward challan." };
-  }
-  if (closesId) {
-    const { data: out } = await admin
-      .from("gate_movements")
-      .select("id, direction, closed_at")
-      .eq("id", closesId)
-      .maybeSingle();
-    const o = out as { id: string; direction: string; closed_at: string | null } | null;
-    if (!o || o.direction !== "out") return { ok: false, error: "That outward challan no longer exists." };
-    if (o.closed_at) return { ok: false, error: "That one has already been marked as returned." };
-  }
+  const ch = await findChallan(admin, findChallanNo(txt(formData, "qr")));
 
   const { data, error } = await admin
     .from("gate_movements")
     .insert({
       direction,
-      moved_at: movedAt.toISOString(),
-      party,
-      challan_no: orNull(txt(formData, "challan_no").slice(0, 60)),
-      vehicle_no: orNull(txt(formData, "vehicle_no").slice(0, 40).toUpperCase()),
-      purpose: orNull(txt(formData, "purpose").slice(0, 60)),
-      items,
-      note: orNull(txt(formData, "note").slice(0, 2000)),
-      closes_id: closesId,
-      photo_paths: photoPaths,
+      moved_at: new Date().toISOString(),
+      party: ch?.party ?? null,
+      challan_no: ch?.challan_no ?? null,
+      vehicle_no: ch?.vehicle_no ?? null,
+      purpose: ch?.purpose ?? null,
+      challan_id: ch?.id ?? null,
+      // Going out, the challan IS the list. Coming in, nobody knows yet.
+      items: ch && direction === "out" ? ch.items : [],
+      photo_paths: photos,
+      goods_paths: goods,
+      read_status: "pending",
       recorded_by: profile.id,
     })
     .select("id")
@@ -142,28 +115,16 @@ export async function recordCrossingAction(formData: FormData): Promise<Ok<{ id:
   if (error || !data) return { ok: false, error: error?.message || "Could not save it." };
 
   const id = (data as { id: string }).id;
+  if (ch) await syncChallan(admin, ch.id);
+  after(() => readMovement(id));
 
-  if (closesId) {
-    // Stamp the 'out' as returned. If this fails the crossing is still
-    // recorded — a missing stamp leaves it showing as pending, which is
-    // the safe direction to be wrong in.
-    await admin
-      .from("gate_movements")
-      .update({ closed_at: movedAt.toISOString(), closed_by_id: id })
-      .eq("id", closesId)
-      .is("closed_at", null);
-  }
-
-  revalidatePath("/gate");
+  refreshGate();
   return { ok: true, id };
 }
 
 /**
- * Take back a crossing.
- *
- * The gate man gets ten minutes on his own entries — long enough to fix
- * a wrong direction or a photograph of the wrong paper. The office can
- * remove one at any time, because somebody has to be able to.
+ * Take back a crossing. The gate man gets ten minutes on his own; the
+ * office can remove one at any time.
  */
 export async function deleteCrossingAction(formData: FormData): Promise<Ok<object> | Err> {
   const { profile } = await requireAuth();
@@ -175,12 +136,13 @@ export async function deleteCrossingAction(formData: FormData): Promise<Ok<objec
 
   const { data } = await admin
     .from("gate_movements")
-    .select("id, recorded_by, created_at, closes_id, photo_paths")
+    .select("id, recorded_by, created_at, closes_id, photo_paths, goods_paths, challan_id")
     .eq("id", id)
     .maybeSingle();
-  const row = data as
-    | { id: string; recorded_by: string | null; created_at: string; closes_id: string | null; photo_paths: string[] }
-    | null;
+  const row = data as {
+    id: string; recorded_by: string | null; created_at: string; closes_id: string | null;
+    photo_paths: string[]; goods_paths: string[]; challan_id: string | null;
+  } | null;
   if (!row) return { ok: false, error: "It is already gone." };
 
   if (!canAuditGate(profile)) {
@@ -201,84 +163,113 @@ export async function deleteCrossingAction(formData: FormData): Promise<Ok<objec
 
   const { error } = await admin.from("gate_movements").delete().eq("id", id);
   if (error) return { ok: false, error: error.message };
+  if (row.challan_id) await syncChallan(admin, row.challan_id);
 
-  if (row.photo_paths?.length) {
-    await admin.storage.from(GATE_BUCKET).remove(row.photo_paths).catch(() => {});
-  }
+  const files = [...(row.photo_paths ?? []), ...(row.goods_paths ?? [])];
+  if (files.length) await admin.storage.from(GATE_BUCKET).remove(files).catch(() => {});
 
-  revalidatePath("/gate");
+  refreshGate();
   return { ok: true };
 }
 
 /**
- * Correct a crossing already on the register. Office only — the gate
- * man's ten minutes above is the version he gets.
+ * Fill in or correct a crossing. Office only.
+ *
+ * Typing one of our own numbers (GC-…) links the entry to that challan,
+ * which is the way back when a QR was torn or the photo was blurred.
+ * Then the challan is the truth and the typed party and items are not.
  */
 export async function editCrossingAction(formData: FormData): Promise<Ok<object> | Err> {
   const { profile } = await requireAuth();
-  if (!canAuditGate(profile)) return { ok: false, error: "Only the office can correct a past entry." };
+  if (!canAuditGate(profile)) return { ok: false, error: "Only the office can correct an entry." };
   const admin = createAdminSupabaseClient();
 
   const id = txt(formData, "id");
-  if (!id) return { ok: false, error: "Which one?" };
+  const { data } = await admin
+    .from("gate_movements").select("direction, challan_id, items").eq("id", id).maybeSingle();
+  const row = data as { direction: string; challan_id: string | null; items: unknown } | null;
+  if (!row) return { ok: false, error: "It is already gone." };
 
-  const party = txt(formData, "party").slice(0, 160);
-  if (!party) return { ok: false, error: "A crossing needs a party." };
+  const rawNo = txt(formData, "challan_no").slice(0, 60);
+  const ours = findChallanNo(rawNo);
+  const ch = await findChallan(admin, ours);
+  if (ours && !ch) return { ok: false, error: `${ours} is not in our challan book.` };
 
-  const items = parseItems(txt(formData, "items"));
-  if (!items.length) return { ok: false, error: "At least one item." };
-
-  const movedRaw = txt(formData, "moved_at");
   const patch: Record<string, unknown> = {
-    party,
-    items,
-    challan_no: orNull(txt(formData, "challan_no").slice(0, 60)),
-    vehicle_no: orNull(txt(formData, "vehicle_no").slice(0, 40).toUpperCase()),
-    purpose: orNull(txt(formData, "purpose").slice(0, 60)),
     note: orNull(txt(formData, "note").slice(0, 2000)),
+    // Somebody has now looked at it, which is all a problem asks for.
+    problems: [],
+    read_status: "done",
+    challan_id: ch?.id ?? null,
   };
-  if (movedRaw) {
-    const d = new Date(movedRaw);
-    if (!Number.isNaN(d.getTime()) && d.getTime() <= Date.now() + 60_000) {
-      patch.moved_at = d.toISOString();
-    }
+  if (ch) {
+    Object.assign(patch, {
+      party: ch.party, challan_no: ch.challan_no, vehicle_no: ch.vehicle_no, purpose: ch.purpose,
+    });
+    if (row.direction === "out") patch.items = ch.items;
+    // Items and ticks read against a different paper mean nothing here.
+    else if (row.challan_id !== ch.id) Object.assign(patch, { items: [], ticks: null });
+  } else {
+    const party = txt(formData, "party").slice(0, 160);
+    if (!party) return { ok: false, error: "Write the party name." };
+    const items = parseItems(txt(formData, "items"));
+    if (!items.length) return { ok: false, error: "Write at least one item." };
+    Object.assign(patch, {
+      party, items, ticks: null,
+      challan_no: orNull(rawNo),
+      vehicle_no: orNull(txt(formData, "vehicle_no").slice(0, 40).toUpperCase()),
+      purpose: orNull(txt(formData, "purpose").slice(0, 60)),
+    });
   }
 
   const { error } = await admin.from("gate_movements").update(patch).eq("id", id);
   if (error) return { ok: false, error: error.message };
+  for (const c of new Set([row.challan_id, ch?.id])) if (c) await syncChallan(admin, c);
 
-  revalidatePath("/gate");
+  refreshGate();
+  return { ok: true };
+}
+
+/** The office has seen the warning and it needs nothing more. */
+export async function clearProblemsAction(id: string): Promise<Ok<object> | Err> {
+  const { profile } = await requireAuth();
+  if (!canAuditGate(profile)) return { ok: false, error: "Not allowed." };
+  const { error } = await createAdminSupabaseClient()
+    .from("gate_movements").update({ problems: [] }).eq("id", id);
+  if (error) return { ok: false, error: error.message };
+  refreshGate();
+  return { ok: true };
+}
+
+/** Read the photos again — for a read that failed or never finished. */
+export async function rereadAction(id: string): Promise<Ok<object> | Err> {
+  const { profile } = await requireAuth();
+  if (!canAuditGate(profile)) return { ok: false, error: "Not allowed." };
+  const { error } = await createAdminSupabaseClient()
+    .from("gate_movements").update({ read_status: "pending" }).eq("id", id);
+  if (error) return { ok: false, error: error.message };
+  after(() => readMovement(id));
+  refreshGate();
   return { ok: true };
 }
 
 /**
- * Mark an outward challan returned (or un-return it) without a fresh
- * inward entry — for the lorry that came back while nobody wrote it up.
+ * Mark an outward challan returned (or not). Only for OTHER people's
+ * challans: ours are settled by counting, never by one press, because
+ * "returned" is exactly the word that hides four missing pieces.
  */
 export async function setReturnedAction(formData: FormData): Promise<Ok<object> | Err> {
   const { profile } = await requireAuth();
-  if (!canUseGate(profile)) return { ok: false, error: "Not allowed." };
+  if (!canAuditGate(profile)) return { ok: false, error: "Only the office can mark this." };
   const admin = createAdminSupabaseClient();
 
   const id = txt(formData, "id");
   const returned = txt(formData, "returned") === "1";
-  if (!id) return { ok: false, error: "Which one?" };
-
-  // Un-returning is a correction, not a gate action.
-  if (!returned && !canAuditGate(profile)) {
-    return { ok: false, error: "Only the office can reopen a closed challan." };
-  }
-
   const { data } = await admin
-    .from("gate_movements")
-    .select("id, direction, closed_by_id")
-    .eq("id", id)
-    .maybeSingle();
-  const row = data as { id: string; direction: string; closed_by_id: string | null } | null;
-  if (!row || row.direction !== "out") return { ok: false, error: "Only an outward challan can be returned." };
-  if (!returned && row.closed_by_id) {
-    return { ok: false, error: "An inward entry closed this one — remove that entry instead." };
-  }
+    .from("gate_movements").select("direction, challan_id").eq("id", id).maybeSingle();
+  const row = data as { direction: string; challan_id: string | null } | null;
+  if (!row || row.direction !== "out") return { ok: false, error: "Only an exit can be returned." };
+  if (row.challan_id) return { ok: false, error: "Count the items on the challan instead." };
 
   const { error } = await admin
     .from("gate_movements")
@@ -286,16 +277,14 @@ export async function setReturnedAction(formData: FormData): Promise<Ok<object> 
     .eq("id", id);
   if (error) return { ok: false, error: error.message };
 
-  revalidatePath("/gate");
+  refreshGate();
   return { ok: true };
 }
 
 /**
- * The next page of the feed.
- *
- * Keyed on the crossing time of the oldest card already on screen, not
- * an offset — an offset shifts under you every time somebody at the
- * gate records a lorry while you are reading.
+ * The next page of the feed, keyed on the crossing time of the oldest
+ * card on screen rather than an offset, which would shift every time
+ * somebody records a lorry.
  */
 export async function loadMoreAction(
   before: string,

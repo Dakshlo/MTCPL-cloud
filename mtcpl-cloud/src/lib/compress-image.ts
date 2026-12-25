@@ -46,7 +46,9 @@ export function prettyBytes(n: number): string {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export async function shrinkImage(file: File): Promise<Shrunk> {
+/** `maxEdge`: a photo that must be READ later (a challan's handwriting
+ *  and its QR) needs more pixels than one that is only looked at. */
+export async function shrinkImage(file: File, maxEdge: number = MAX_EDGE): Promise<Shrunk> {
   const untouched: Shrunk = {
     file,
     changed: false,
@@ -60,7 +62,7 @@ export async function shrinkImage(file: File): Promise<Shrunk> {
 
   try {
     const bitmap = await loadBitmap(file);
-    const scale = Math.min(1, MAX_EDGE / Math.max(bitmap.width, bitmap.height));
+    const scale = Math.min(1, maxEdge / Math.max(bitmap.width, bitmap.height));
     const w = Math.max(1, Math.round(bitmap.width * scale));
     const h = Math.max(1, Math.round(bitmap.height * scale));
 

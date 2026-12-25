@@ -100,7 +100,7 @@ export function GateStyles() {
   padding: 5px 11px; border-radius: 999px;
   border: 1px solid var(--border); background: var(--bg);
   font-size: 12px; font-weight: 700; color: var(--text);
-  cursor: pointer;
+  cursor: pointer; text-decoration: none;
 }
 .gt-pill--warn { border-color: var(--gold); color: var(--gold-dark); }
 .gt-pill--on { background: var(--gold-dark); border-color: var(--gold-dark); color: #fff; }
@@ -110,7 +110,7 @@ export function GateStyles() {
   display: inline-flex; align-items: center; justify-content: center;
   border-radius: 9px; border: 1px solid var(--border);
   background: var(--bg); color: var(--text);
-  font-size: 15px; cursor: pointer;
+  font-size: 15px; cursor: pointer; text-decoration: none;
 }
 
 /* ── The feed: the ONLY thing that scrolls ─────────────────────── */
@@ -185,15 +185,20 @@ export function GateStyles() {
 }
 
 .gt-foot {
-  display: flex; align-items: center; justify-content: flex-end;
-  gap: 7px; margin-top: 5px;
-  font-size: 10.5px; color: var(--muted);
+  display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap;
+  gap: 2px 13px; margin-top: 5px;
+  font-size: 12px; color: var(--muted);
 }
-.gt-tick { color: var(--success); font-weight: 800; }
-.gt-open { color: var(--gold-dark); font-weight: 700; }
-.gt-del {
-  background: none; border: none; padding: 0; cursor: pointer;
-  color: var(--muted); font-size: 10.5px; text-decoration: underline;
+.gt-act {
+  background: none; border: none; padding: 5px 2px; cursor: pointer;
+  color: var(--gold-dark); font-size: 12.5px; font-weight: 700; text-decoration: none;
+}
+.gt-act:disabled { opacity: .5; }
+.gt-clock { font-size: 12px; font-weight: 700; }
+.gt-prob {
+  margin-top: 7px; padding: 7px 10px; border-radius: 9px;
+  background: var(--warning-bg); border: 1px solid var(--warning);
+  font-size: 12.5px; font-weight: 600; line-height: 1.5;
 }
 
 /* ── The composer, pinned ──────────────────────────────────────── */
@@ -207,15 +212,48 @@ export function GateStyles() {
 .gt-go {
   flex: 1 1 0; min-width: 0;
   display: flex; align-items: center; justify-content: center; gap: 7px;
-  padding: 13px 10px; border-radius: 12px;
+  padding: 20px 10px; border-radius: 14px;
   border: 1px solid var(--border);
-  font-size: 15px; font-weight: 800; cursor: pointer;
+  font-size: 20px; font-weight: 800; cursor: pointer;
   background: var(--bg); color: var(--text);
 }
-.gt-go--out { border-color: var(--gold); color: var(--gold-dark); }
-.gt-go--out:hover { background: color-mix(in srgb, var(--gold-dark) 12%, var(--bg)); }
-.gt-go--in { border-color: var(--success); color: var(--success); }
-.gt-go--in:hover { background: color-mix(in srgb, var(--success) 12%, var(--bg)); }
+/* Solid, and different colours: he knows which one it is before he has
+   read the word. Fixed inks, because white must stay readable on both
+   in the dark theme too. */
+.gt-go--out, .gt-send--out { background: #8a5f14; border-color: #8a5f14; color: #fff; }
+.gt-go--in, .gt-send--in { background: #15703a; border-color: #15703a; color: #fff; }
+
+.gt-tile {
+  border: 2px dashed var(--border); border-radius: 14px; background: var(--bg);
+}
+.gt-tile--on { border-style: solid; border-color: var(--success); }
+.gt-tile-go {
+  width: 100%; min-height: 104px; padding: 16px;
+  display: flex; align-items: center; gap: 14px;
+  background: none; border: none; cursor: pointer; color: var(--text);
+  font-size: 19px; font-weight: 800; text-align: left;
+}
+.gt-tile--on .gt-tile-go { min-height: 62px; padding-bottom: 8px; }
+.gt-tile-i { font-size: 32px; line-height: 1; }
+.gt-tile--on .gt-tile-i { color: var(--success); font-size: 24px; }
+.gt-tile-more { margin-left: auto; font-size: 13px; font-weight: 700; color: var(--muted); }
+.gt-tile-shots { padding: 0 16px 14px; margin: 0; gap: 12px; }
+.gt-thumb { position: relative; display: inline-flex; }
+.gt-thumb .gt-shot { width: 84px; height: 84px; cursor: default; }
+.gt-thumb button {
+  position: absolute; top: -9px; right: -9px; width: 30px; height: 30px;
+  border-radius: 50%; border: 2px solid var(--surface); background: var(--danger); color: #fff;
+  font-size: 17px; line-height: 1; cursor: pointer;
+}
+.gt-qr {
+  align-self: flex-start; padding: 7px 13px; border-radius: 999px;
+  background: var(--success-bg); color: var(--success); font-weight: 800; font-size: 14px;
+}
+.gt-sent {
+  position: fixed; left: 50%; bottom: 110px; transform: translateX(-50%); z-index: 350;
+  padding: 13px 24px; border-radius: 999px; background: #15703a; color: #fff;
+  font-size: 17px; font-weight: 800; box-shadow: var(--shadow-lg); white-space: nowrap;
+}
 
 /* ── The sheet ─────────────────────────────────────────────────── */
 .gt-scrim {
@@ -251,15 +289,6 @@ export function GateStyles() {
   border-top: 1px solid var(--border);
 }
 
-.gt-cam {
-  display: flex; align-items: center; justify-content: center; gap: 9px;
-  width: 100%; padding: 15px 12px;
-  border: 1.5px dashed var(--border); border-radius: 12px;
-  background: var(--bg); color: var(--text);
-  font-size: 15px; font-weight: 700; cursor: pointer;
-}
-.gt-cam:hover { border-color: var(--gold-dark); }
-
 .gt-f { display: flex; flex-direction: column; gap: 5px; }
 .gt-l { font-size: 11px; font-weight: 800; color: var(--muted); letter-spacing: .05em; text-transform: uppercase; }
 /* 16px is not a taste — anything smaller makes mobile Safari zoom the
@@ -273,15 +302,6 @@ export function GateStyles() {
   width: 100%;
 }
 .gt-sheet textarea { resize: vertical; min-height: 64px; }
-.gt-two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-
-.gt-chips { display: flex; gap: 6px; flex-wrap: wrap; }
-.gt-chip {
-  padding: 6px 11px; border-radius: 999px;
-  border: 1px solid var(--border); background: var(--bg);
-  font-size: 13px; cursor: pointer; color: var(--text);
-}
-.gt-chip--on { background: var(--gold-dark); border-color: var(--gold-dark); color: #fff; font-weight: 700; }
 
 .gt-lines { display: flex; flex-direction: column; gap: 7px; }
 .gt-line { display: grid; grid-template-columns: 1fr 74px 64px 28px; gap: 6px; align-items: center; }
@@ -298,34 +318,17 @@ export function GateStyles() {
 
 .gt-send {
   flex: 1 1 auto;
-  padding: 13px; border-radius: 11px; border: none;
-  background: var(--gold-dark); color: #fff;
-  font-size: 15px; font-weight: 800; cursor: pointer;
+  padding: 17px; border-radius: 13px; border: none;
+  background: #8a5f14; color: #fff;
+  font-size: 18px; font-weight: 800; cursor: pointer;
 }
 .gt-send:disabled { opacity: .55; cursor: default; }
-.gt-cancel {
-  padding: 13px 16px; border-radius: 11px;
-  border: 1px solid var(--border); background: var(--bg); color: var(--text);
-  font-size: 14px; font-weight: 700; cursor: pointer;
-}
-
 .gt-err {
   padding: 9px 11px; border-radius: 9px;
   border: 1px solid var(--danger); background: var(--danger-bg);
   color: var(--danger); font-size: 13px;
 }
 .gt-hint { font-size: 12px; color: var(--muted); line-height: 1.5; }
-
-.gt-pend { display: flex; flex-direction: column; gap: 6px; }
-.gt-pend-one {
-  display: flex; gap: 9px; align-items: flex-start; text-align: left;
-  padding: 9px 11px; border-radius: 10px;
-  border: 1px solid var(--border); background: var(--bg);
-  cursor: pointer; width: 100%; color: var(--text);
-}
-.gt-pend-one--on { border-color: var(--gold-dark); background: color-mix(in srgb, var(--gold-dark) 10%, var(--bg)); }
-.gt-pend-t { display: block; font-size: 13.5px; font-weight: 700; }
-.gt-pend-s { display: block; font-size: 11.5px; color: var(--muted); margin-top: 2px; }
 
 .gt-empty {
   margin: auto; text-align: center; max-width: 340px;

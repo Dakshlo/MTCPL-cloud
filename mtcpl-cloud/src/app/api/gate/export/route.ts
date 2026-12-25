@@ -13,7 +13,10 @@
 // ?from=YYYY-MM-DD&to=YYYY-MM-DD, both optional; the default is the
 // current Indian calendar month.
 //
-// Office only (developer / owner / accountant). The gate man records;
+// A second sheet (mig 252) carries our own challans, one row per item
+// with what came back, broke, went missing and is still outside.
+//
+// Office only (developer / owner). The gate man records;
 // he does not pull the register.
 // ──────────────────────────────────────────────────────────────────
 
@@ -23,7 +26,8 @@ import ExcelJS from "exceljs";
 import { requireAuth } from "@/lib/auth";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { canAuditGate } from "@/lib/gate-access";
-import { readItems } from "@/lib/gate";
+import { challanState, readItems, tally } from "@/lib/gate";
+import { loadChallans } from "@/app/(app)/gate/_data";
 import { logAudit } from "@/lib/audit";
 
 export const runtime = "nodejs";
@@ -43,7 +47,7 @@ function istToday(): Date {
 const HEADERS = [
   ["Date", 12],
   ["Time", 9],
-  ["In / Out", 10],
+  ["Exit / Entry", 11],
   ["Party", 30],
   ["Challan no.", 15],
   ["Vehicle", 14],
@@ -56,6 +60,7 @@ const HEADERS = [
   ["Note", 30],
   ["Recorded by", 18],
   ["Photos", 9],
+  ["To check", 34],
 ] as const;
 
 export async function GET(req: NextRequest) {
@@ -84,7 +89,7 @@ export async function GET(req: NextRequest) {
     id: string;
     direction: string;
     moved_at: string;
-    party: string;
+    party: string | null;
     challan_no: string | null;
     vehicle_no: string | null;
     purpose: string | null;
@@ -92,6 +97,8 @@ export async function GET(req: NextRequest) {
     note: string | null;
     closed_at: string | null;
     photo_paths: string[] | null;
+    goods_paths: string[] | null;
+    problems: string[] | null;
     recorded_by: string | null;
   };
   const rows: Row[] = [];
@@ -100,7 +107,7 @@ export async function GET(req: NextRequest) {
     const { data, error } = await admin
       .from("gate_movements")
       .select(
-        "id, direction, moved_at, party, challan_no, vehicle_no, purpose, items, note, closed_at, photo_paths, recorded_by",
+        "id, direction, moved_at, party, challan_no, vehicle_no, purpose, items, note, closed_at, photo_paths, goods_paths, problems, recorded_by",
       )
       .gte("moved_at", startUtc)
       .lte("moved_at", endUtc)
@@ -174,7 +181,7 @@ export async function GET(req: NextRequest) {
       ws.getRow(r).values = [
         stamp.date,
         stamp.time,
-        out ? "OUT" : "IN",
+        out ? "EXIT" : "ENTRY",
         clean(row.party),
         clean(row.challan_no),
         clean(row.vehicle_no),
@@ -186,7 +193,8 @@ export async function GET(req: NextRequest) {
         out ? (row.closed_at ? "Yes" : "Still out") : "",
         clean(row.note),
         row.recorded_by ? (names.get(row.recorded_by) ?? "") : "",
-        (row.photo_paths ?? []).length || "",
+        (row.photo_paths ?? []).length + (row.goods_paths ?? []).length || "",
+        clean((row.problems ?? []).join("; ")),
       ];
       const rr = ws.getRow(r);
       // Tint the direction cell so a month reads at a glance without
@@ -207,6 +215,33 @@ export async function GET(req: NextRequest) {
   }
 
   ws.autoFilter = { from: { row: 2, column: 1 }, to: { row: 2, column: NCOLS } };
+
+  // ── Sheet 2: our own challans, line by line ─────────────────────
+  // Made in this range, or still open from before it: an item outside
+  // since last month is exactly what a month-end review is looking for.
+  const cs = wb.addWorksheet("Challans", { views: [{ state: "frozen", ySplit: 1 }] });
+  cs.columns = [
+    ["Challan no.", 15], ["Made", 12], ["Party", 30], ["Reason", 12], ["Left", 12], ["Last entry", 12],
+    ["Status", 13], ["Item", 34], ["Size / remark", 22], ["Unit", 9], ["Sent", 10], ["Came back", 11],
+    ["Broken", 10], ["Missing", 10], ["Still outside", 13],
+  ].map(([header, width]) => ({ header: header as string, width: width as number }));
+  cs.getRow(1).font = { bold: true };
+  const ymd = (v: string | null) =>
+    v ? new Date(v).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }) : "";
+  const STATUS = { ready: "Not left", out: "Outside", check: "To count", done: "Finished", cancelled: "Cancelled" };
+  for (const c of (await loadChallans({ from: startUtc, to: endUtc })).reverse()) {
+    const st = challanState(c);
+    const t = tally(c.items, c.returns);
+    c.items.forEach((it, i) => {
+      const track = c.returnable && !!c.left_at;
+      cs.addRow([
+        c.challan_no, ymd(c.created_at), clean(c.party), clean(c.purpose), ymd(c.left_at), ymd(c.last_in_at),
+        STATUS[st], clean(it.name), clean(it.remark), clean(it.unit), it.qty,
+        track ? t[i].back : "", track ? t[i].broken : "", track ? t[i].missing : "", track ? t[i].out : "",
+      ]);
+    });
+  }
+  cs.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: 15 } };
 
   const buf = await wb.xlsx.writeBuffer();
   const body = buf instanceof Uint8Array ? buf : new Uint8Array(buf as ArrayBuffer);

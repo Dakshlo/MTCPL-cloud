@@ -24,7 +24,8 @@ export type GateRow = {
   id: string;
   direction: GateDirection;
   moved_at: string;
-  party: string;
+  /** Null until the challan has been read — the gate sends only photos. */
+  party: string | null;
   challan_no: string | null;
   vehicle_no: string | null;
   purpose: string | null;
@@ -34,6 +35,13 @@ export type GateRow = {
   closed_at: string | null;
   closed_by_id: string | null;
   photo_paths: string[];
+  /** The challan WE printed (mig 252), when the QR or number matched. */
+  challan_id: string | null;
+  goods_paths: string[];
+  read_status: "pending" | "done" | "failed";
+  problems: string[];
+  /** What the AI saw ticked on a returning challan. A proposal only. */
+  ticks: GateCount[] | null;
   recorded_by: string | null;
   created_at: string;
   updated_at: string;
@@ -42,6 +50,7 @@ export type GateRow = {
 /** A row dressed for the screen: signed photo links and a person's name. */
 export type GateCard = GateRow & {
   photos: { path: string; url: string | null }[];
+  goods: { path: string; url: string | null }[];
   by_name: string | null;
   /** For an 'in': the challan + date of the 'out' it brings back. */
   closes_label: string | null;
@@ -71,4 +80,87 @@ export function readItems(raw: unknown): GateItem[] {
     });
   }
   return out;
+}
+
+// ── Challans we print ourselves (mig 252) ─────────────────────────
+//
+// Standalone on purpose. Daksh: "this is completely new thing not
+// linked with our cnc, slabs code."
+
+export type GateChallan = {
+  id: string;
+  challan_no: string;
+  party: string;
+  party_phone: string | null;
+  party_address: string | null;
+  vehicle_no: string | null;
+  purpose: string;
+  returnable: boolean;
+  expected_back: string | null;
+  items: GateItem[];
+  note: string | null;
+  left_at: string | null;
+  last_in_at: string | null;
+  last_checked_at: string | null;
+  settled_at: string | null;
+  cancelled_at: string | null;
+  created_by: string | null;
+  created_at: string;
+};
+
+/** One line of one count. `line` is the index into the challan's items. */
+export type GateCount = { line: number; back: number; broken: number; missing: number };
+
+export type GateReturn = {
+  id: string;
+  challan_id: string;
+  movement_id: string | null;
+  lines: GateCount[];
+  note: string | null;
+  confirmed_by: string | null;
+  created_at: string;
+};
+
+const r3 = (n: number) => Math.round(n * 1000) / 1000;
+
+/** Everything counted so far, per line, and what is still outside. */
+export function tally(items: GateItem[], returns: Pick<GateReturn, "lines">[]) {
+  return items.map((it, line) => {
+    const t = { back: 0, broken: 0, missing: 0 };
+    for (const r of returns) {
+      for (const l of r.lines ?? []) {
+        if (l.line !== line) continue;
+        t.back += Number(l.back) || 0;
+        t.broken += Number(l.broken) || 0;
+        t.missing += Number(l.missing) || 0;
+      }
+    }
+    const sent = it.qty ?? 0;
+    return {
+      sent,
+      back: r3(t.back),
+      broken: r3(t.broken),
+      missing: r3(t.missing),
+      out: r3(sent - t.back - t.broken - t.missing),
+    };
+  });
+}
+
+export type ChallanState = "cancelled" | "done" | "check" | "out" | "ready";
+
+/** Where a challan stands. "check" = goods came in and nobody has counted. */
+export function challanState(
+  c: Pick<GateChallan, "cancelled_at" | "settled_at" | "last_in_at" | "last_checked_at" | "left_at">,
+): ChallanState {
+  if (c.cancelled_at) return "cancelled";
+  if (c.settled_at) return "done";
+  if (c.last_in_at && (!c.last_checked_at || Date.parse(c.last_checked_at) < Date.parse(c.last_in_at))) return "check";
+  if (c.left_at) return "out";
+  return "ready";
+}
+
+/** Our own number anywhere inside a QR, a URL or a line of handwriting. */
+export function findChallanNo(text: string | null | undefined): string | null {
+  const m = /GC\s*-?\s*(\d{4})\s*-?\s*(\d{4,})/i.exec(text ?? "");
+  return m ? `GC-${m[1]}-${m[2]}` : null;
 }

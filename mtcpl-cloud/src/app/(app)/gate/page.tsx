@@ -23,9 +23,11 @@ import { redirect } from "next/navigation";
 import { requireAuth } from "@/lib/auth";
 import { canAuditGate, canUseGate } from "@/lib/gate-access";
 import { GateClient } from "./gate-client";
-import { loadFeed, loadParties, loadPendingOut } from "./_data";
+import { loadFeed, loadPendingOut } from "./_data";
 
 export const dynamic = "force-dynamic";
+/** The photo is read in after(), on this route's clock. */
+export const maxDuration = 120;
 
 export const metadata: Metadata = {
   title: "Gate register · MTCPL",
@@ -41,19 +43,15 @@ export default async function GatePage() {
   const { profile } = await requireAuth();
   if (!canUseGate(profile)) redirect("/");
 
-  const [feed, pending, parties] = await Promise.all([
-    loadFeed(),
-    loadPendingOut(),
-    loadParties(),
-  ]);
+  const audit = canAuditGate(profile);
+  const [feed, pending] = await Promise.all([loadFeed(), audit ? loadPendingOut() : []]);
 
   return (
     <GateClient
       initial={feed.cards}
       initialMore={feed.more}
       pending={pending}
-      parties={parties}
-      canAudit={canAuditGate(profile)}
+      canAudit={audit}
       myId={profile.id}
     />
   );
