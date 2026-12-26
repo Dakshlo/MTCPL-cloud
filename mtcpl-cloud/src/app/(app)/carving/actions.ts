@@ -5300,6 +5300,55 @@ export async function rejectCarvingJobAction(formData: FormData) {
 // Station instead of being one-click-dispatched from the carving
 // detail page. See migration 014 for the schema change.
 
+/** A cancelled job's row is deleted, so the machine it was loaded on has
+ *  to be let go here. The foreign key blanks current_carving_item_id by
+ *  itself but leaves status = 'carving', and a machine in that state is
+ *  stuck: RUNNING with no stone, nothing to unload, and it refuses a new
+ *  load because it is not idle.
+ *
+ *  Call AFTER the delete. If the other head's stone is still on, the
+ *  machine keeps running and points at that one. A machine in
+ *  maintenance stays there; resolving it reads the pointer. */
+async function releaseMachineAfterCancel(
+  admin: ReturnType<typeof createAdminSupabaseClient>,
+  machineId: string,
+  slabId: string,
+  userId: string,
+) {
+  const { data: left, error } = await admin
+    .from("carving_items")
+    .select("id")
+    .eq("cnc_machine_id", machineId)
+    .eq("status", "carving_in_progress")
+    .limit(1);
+  // Unknown is not empty: never free a machine on a failed read.
+  if (error) {
+    console.error("[releaseMachineAfterCancel]", error);
+    return;
+  }
+  const survivor = left?.[0]?.id ?? null;
+  if (survivor) {
+    await admin
+      .from("cnc_machines")
+      .update({ current_carving_item_id: survivor })
+      .eq("id", machineId)
+      .is("current_carving_item_id", null);
+  } else {
+    await admin
+      .from("cnc_machines")
+      .update({ status: "idle", current_carving_item_id: null })
+      .eq("id", machineId)
+      .eq("status", "carving")
+      .is("current_carving_item_id", null);
+  }
+  await admin.from("cnc_machine_events").insert({
+    cnc_machine_id: machineId,
+    event_type: "unloaded",
+    user_id: userId,
+    message: `${slabId} · assignment cancelled while loaded`,
+  });
+}
+
 export async function cancelCarvingJobAction(formData: FormData) {
   const { profile } = await requireAuth(["developer", "owner", "carving_head", "senior_incharge", "tender_manager", "team_head"]);
   const admin = createAdminSupabaseClient();
@@ -5307,14 +5356,20 @@ export async function cancelCarvingJobAction(formData: FormData) {
 
   const { data: job } = await admin
     .from("carving_items")
-    .select("id, slab_requirement_id")
+    .select("id, slab_requirement_id, cnc_machine_id")
     .eq("id", jobId)
     .single();
 
   if (!job) redirect("/carving?toast=Job+not+found");
 
   await recordEvent(jobId, "cancelled", profile.id, "Assignment cancelled by team");
-  await admin.from("carving_items").delete().eq("id", jobId);
+  const { error: deleteErr } = await admin.from("carving_items").delete().eq("id", jobId);
+  if (deleteErr) {
+    redirect(`/carving/${jobId}?toast=${encodeURIComponent(`Could not cancel: ${deleteErr.message}`)}`);
+  }
+  if (job.cnc_machine_id) {
+    await releaseMachineAfterCancel(admin, job.cnc_machine_id, job.slab_requirement_id, profile.id);
+  }
   await admin
     .from("slab_requirements")
     .update({ status: "cut_done", updated_by: profile.id, updated_at: new Date().toISOString() })

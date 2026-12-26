@@ -415,7 +415,11 @@ export default async function CarvingJobDetailPage({ params }: { params: Promise
                 <form action={cancelCarvingJobAction}>
                   <input type="hidden" name="job_id" value={jobRow.id} />
                   <ConfirmButton
-                    message="Cancel this assignment? Slab returns to cut_done."
+                    message={
+                      jobRow.cnc_machine_id
+                        ? `This stone is loaded on ${machine?.machine_code ?? "a machine"}. Cancelling takes it off the machine and removes the job, so the vendor gets no credit for it. If the carving is finished, unload it from the cockpit instead. Cancel anyway?`
+                        : "Cancel this assignment? Slab returns to cut_done."
+                    }
                     className="ghost-button danger-ghost"
                     style={{ fontSize: 12 }}
                   >
