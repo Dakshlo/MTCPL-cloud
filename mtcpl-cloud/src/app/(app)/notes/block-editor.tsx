@@ -834,8 +834,18 @@ function SubButton({
   );
 }
 
+/** The "/" menu's order. Numbered list leads because it is the one he
+ *  reaches for; the rest keep the order they are declared in. */
+const SLASH_ORDER: BlockType[] = ["number", ...BLOCK_TYPES.filter((t) => t !== "number")];
+
+/**
+ * Enter takes the first hit, so what a search BEGINS with goes ahead of
+ * what merely contains it: "/t" is Text, not "Numbered lisT".
+ */
 function slashHits(q: string): BlockType[] {
-  const all = [...BLOCK_TYPES];
-  if (!q) return all;
-  return all.filter((t) => SPEC[t].label.toLowerCase().includes(q) || t.includes(q));
+  if (!q) return SLASH_ORDER;
+  const label = (t: BlockType) => SPEC[t].label.toLowerCase();
+  const starts = (t: BlockType) => label(t).startsWith(q) || t.startsWith(q);
+  const hits = SLASH_ORDER.filter((t) => label(t).includes(q) || t.includes(q));
+  return [...hits.filter(starts), ...hits.filter((t) => !starts(t))];
 }
