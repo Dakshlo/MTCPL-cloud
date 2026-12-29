@@ -23,13 +23,13 @@ import { FinanceLoadingOverlay } from "@/components/finance-loading-overlay";
 import { daysInSalaryMonth, payFigures } from "@/lib/salary-permissions";
 import { compareUnits, unitNumber } from "@/lib/salary-units";
 import { NO_DESIG, NO_ORG } from "./_ui/salary-ui";
-import { Confirm, RailItem, RowMenu, SalaryStyles, Who, hold, keptView, useNoteView, useStay } from "./_ui/salary-parts";
+import { Confirm, RailItem, RowMenu, SalaryStyles, Veil, Who, hold, keptView, useNoteView, useStay } from "./_ui/salary-parts";
 import {
   Hero, PfExportControl, RegisterExportControl, btnGhost, btnPrimary, dayShort, groupByOrgDesig, inr, monthLabel, shiftMonth,
 } from "./salary-client";
 import {
   approveSalaryBatchAction, dropSalaryBatchAction, groupUnbatchedIntoBatchAction, markSalaryBatchPaidAction,
-  prepareSalaryBatchAction, removeSalaryPaymentAction, saveDaysAction, unlockBatchHdfcAction,
+  prepareSalaryBatchAction, removeSalaryPaymentAction, reopenSalaryBatchAction, saveDaysAction, unlockBatchHdfcAction,
   unmarkSalaryPaymentPaidAction, updateSalaryPaymentAction, upsertSalaryEmployeeAction,
 } from "./actions";
 import { EmployeeSheet } from "./employee-sheet";
@@ -323,7 +323,7 @@ function BatchScreen({ batch, rows, employees, organizations, designations, mont
   const [q, setQ] = useState(kept?.q ?? "");
   const [picked, setPick] = useState(kept?.picked ?? null);
   useNoteView(batch.id, { q, picked });
-  const [ask, setAsk] = useState<"paid" | "drop" | null>(null);
+  const [ask, setAsk] = useState<"paid" | "drop" | "cancel" | null>(null);
   const [editId, setEditId] = useState<string | null>(null);
   const [personId, setPersonId] = useState<string | null>(null);
 
@@ -383,7 +383,10 @@ function BatchScreen({ batch, rows, employees, organizations, designations, mont
           <RowMenu
             name="this batch"
             items={[
-              ...(s.filed && isBoss ? [{ label: "Allow the bank file again", run: () => act("Allowing…", unlockBatchHdfcAction, { batch_id: batch.id }) }] : []),
+              ...(s.filed && isBoss ? [
+                { label: "Allow the bank file again", run: () => act("Allowing…", unlockBatchHdfcAction, { batch_id: batch.id }) },
+                { label: "Cancel this batch…", danger: true, run: () => setAsk("cancel") },
+              ] : []),
               ...(!s.paid && !s.filed ? [
                 { label: "Mark as paid without a file", run: () => setAsk("paid") },
                 ...(somePaid ? [] : [{ label: "Delete this batch…", danger: true, run: () => setAsk("drop") }]),
@@ -403,7 +406,7 @@ function BatchScreen({ batch, rows, employees, organizations, designations, mont
         lacking={lacking} onPerson={setPersonId} onPay={setEditId}
         onFill={(days) => save(batch.id, emptyInView.map((r) => ({ id: r.id, days })))}
         onApprove={() => act("Approving…", approveSalaryBatchAction, { batch_id: batch.id })}
-        onPaid={() => setAsk("paid")}
+        onPaid={() => setAsk("paid")} onCancel={() => setAsk("cancel")}
       />
 
       <div className="sl-bar">
@@ -471,7 +474,7 @@ function BatchScreen({ batch, rows, employees, organizations, designations, mont
       {ask === "paid" && (
         <Confirm
           title="Mark as paid?" yes="Yes, all paid" onClose={() => setAsk(null)}
-          onYes={() => { setAsk(null); act("Marking as paid…", markSalaryBatchPaidAction, { batch_id: batch.id }); }}
+          onYes={() => { setAsk(null); act("Marking as paid…", markSalaryBatchPaidAction, { batch_id: batch.id, filed_at: batch.hdfcGeneratedAt ?? "" }); }}
         >
           <p>{people(s.draft.length)}, {inr(total(s.draft))} in all. Do this only after the money has left the bank.</p>
           {s.noDays.length > 0 && <p className="sl-bad">{people(s.noDays.length)} still {s.noDays.length === 1 ? "has" : "have"} no days entered and will be recorded as paid ₹ 0.</p>}
@@ -484,6 +487,13 @@ function BatchScreen({ batch, rows, employees, organizations, designations, mont
         >
           <p>The days and amounts entered for {people(rows.length)} in {monthLabel(monthYm)} are deleted. The employees themselves stay.</p>
         </Confirm>
+      )}
+      {ask === "cancel" && (
+        <CancelSheet
+          batch={batch} rows={rows} approvalOn={approvalOn} canDelete={!somePaid} onClose={() => setAsk(null)}
+          onBack={() => { setAsk(null); act("Taking it back…", reopenSalaryBatchAction, { batch_id: batch.id, filed_at: batch.hdfcGeneratedAt ?? "" }); }}
+          onDelete={() => { setAsk(null); act("Deleting…", dropSalaryBatchAction, { batch_id: batch.id, filed_at: batch.hdfcGeneratedAt ?? "" }); }}
+        />
       )}
       {editing && (
         <EditSheet
@@ -505,11 +515,46 @@ function BatchScreen({ batch, rows, employees, organizations, designations, mont
   );
 }
 
+/**
+ * Owner and developer, after the bank file is out. The software cannot see
+ * whether that file reached HDFC, and cancelling one that did pays everyone
+ * twice, so a person has to say it did not.
+ */
+function CancelSheet({ batch, rows, approvalOn, canDelete, onBack, onDelete, onClose }: {
+  batch: SalaryBatch; rows: SalaryPaymentRow[]; approvalOn: boolean; canDelete: boolean; onBack: () => void; onDelete: () => void; onClose: () => void;
+}) {
+  const [how, setHow] = useState<"back" | "delete">("back");
+  const [sure, setSure] = useState(false);
+  const del = how === "delete";
+  return (
+    <Confirm
+      title={`Cancel ${batch.label}?`} no="Close" yes={del ? "Delete batch" : "Take it back"} danger={del} off={!sure}
+      onYes={del ? onDelete : onBack} onClose={onClose}
+    >
+      <p>{people(rows.length)}, {inr(total(rows))}. Bank file downloaded on {dayShort(batch.hdfcGeneratedAt)}.</p>
+      <div className="sl-either" role="radiogroup" aria-label="What to do">
+        <button type="button" role="radio" aria-checked={!del} onClick={() => setHow("back")}>
+          <b>Take it back to make changes</b>Days and amounts stay. {approvalOn ? "The owner approves it again, then a new bank file is made." : "A new bank file is made after."}
+        </button>
+        {canDelete && (
+          <button type="button" role="radio" aria-checked={del} onClick={() => setHow("delete")}>
+            <b>Delete the whole batch</b>Days and amounts of {people(rows.length)} are deleted. The employees stay.
+          </button>
+        )}
+      </div>
+      <label className="sl-sure">
+        <input type="checkbox" checked={sure} onChange={(e) => setSure(e.target.checked)} />
+        <span><b>The old file is not uploaded in HDFC, and will not be</b>If it is already uploaded, do not cancel. Salary could be paid twice.</span>
+      </label>
+    </Confirm>
+  );
+}
+
 /** The one thing to do now. */
-function NextStep({ s, batch, monthYm, isBoss, somePaid, unsaved, fillCount, lacking, onPerson, onPay, onFill, onApprove, onPaid }: {
+function NextStep({ s, batch, monthYm, isBoss, somePaid, unsaved, fillCount, lacking, onPerson, onPay, onFill, onApprove, onPaid, onCancel }: {
   s: Standing; batch: SalaryBatch; monthYm: string; isBoss: boolean; somePaid: boolean; unsaved: number; fillCount: number;
   lacking: (r: SalaryPaymentRow) => Missing[]; onPerson: (rowId: string) => void; onPay: (rowId: string) => void;
-  onFill: (days: number) => void; onApprove: () => void; onPaid: () => void;
+  onFill: (days: number) => void; onApprove: () => void; onPaid: () => void; onCancel: () => void;
 }) {
   const [fill, setFill] = useState("");
   const max = daysInSalaryMonth(monthYm);
@@ -562,6 +607,7 @@ function NextStep({ s, batch, monthYm, isBoss, somePaid, unsaved, fillCount, lac
   if (s.next === "pay") return (
     <div className="sl-next">
       <div><strong>{somePaid ? `${people(s.draft.length)} not paid yet` : "Upload the file in HDFC, then mark as paid"}</strong>Bank file downloaded on {dayShort(batch.hdfcGeneratedAt)}. Amounts are locked now.</div>
+      {isBoss && <button type="button" onClick={onCancel} style={{ ...btnGhost, background: "var(--surface)" }}>Cancel batch</button>}
       <button type="button" onClick={onPaid} style={btnPrimary}>Mark as paid</button>
     </div>
   );
@@ -720,7 +766,7 @@ function EditSheet({ r, monthYm, locked, isBoss, onClose, onPerson, onSave, onRe
   const line = (label: string, v: number, sign = "") => (v ? <div><span>{label}</span><span>{sign}{inr(v)}</span></div> : null);
 
   return (
-    <div className="sl-veil" onMouseDown={onClose}>
+    <Veil onMouseDown={onClose}>
       <form
         className="sl-sheet" style={{ width: "min(520px, 100%)" }} onMouseDown={(e) => e.stopPropagation()}
         onSubmit={(e) => { e.preventDefault(); if (!locked && !daysBad) onSave({ ...f, ot_amount: String(otAmount) }); }}
@@ -761,7 +807,7 @@ function EditSheet({ r, monthYm, locked, isBoss, onClose, onPerson, onSave, onRe
           {!locked && <button type="submit" style={btnPrimary}>Save</button>}
         </footer>
       </form>
-    </div>
+    </Veil>
   );
 }
 
@@ -820,7 +866,7 @@ function StartSheet({ monthYm, left, started, employees, startUnit, onClose, onS
     .join(", ").slice(0, 120);
 
   return (
-    <div className="sl-veil" onMouseDown={onClose}>
+    <Veil onMouseDown={onClose}>
       <div className="sl-sheet" role="dialog" aria-label="Who to pay" onMouseDown={(e) => e.stopPropagation()}>
         <header>
           <h2>Who are you paying for {monthLabel(monthYm)}?</h2>
@@ -867,6 +913,6 @@ function StartSheet({ monthYm, left, started, employees, startUnit, onClose, onS
           ))}
         </footer>
       </div>
-    </div>
+    </Veil>
   );
 }

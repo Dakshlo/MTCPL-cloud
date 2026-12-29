@@ -8,6 +8,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useStillBackground } from "@/lib/use-still-background";
 import { btnGhost, btnPrimary } from "../salary-client";
 
 export function RailItem({ label, n, on, onClick }: { label: string; n: React.ReactNode; on: boolean; onClick: () => void }) {
@@ -78,21 +79,27 @@ export function Who({ doing, name, father, facts, children }: { doing: string; n
   );
 }
 
+/** The dark layer every popup here sits on. Nothing behind it moves. */
+export function Veil({ onMouseDown, children }: { onMouseDown?: () => void; children: React.ReactNode }) {
+  useStillBackground();
+  return <div className="sl-veil" onMouseDown={onMouseDown}>{children}</div>;
+}
+
 /** Asks once, in a sentence, before something that is hard to take back. */
-export function Confirm({ title, children, yes, danger, onYes, onClose }: {
-  title: string; children: React.ReactNode; yes: string; danger?: boolean; onYes: () => void; onClose: () => void;
+export function Confirm({ title, children, yes, no = "Cancel", danger, off, onYes, onClose }: {
+  title: string; children: React.ReactNode; yes: string; no?: string; danger?: boolean; off?: boolean; onYes: () => void; onClose: () => void;
 }) {
   return (
-    <div className="sl-veil" onMouseDown={onClose}>
+    <Veil onMouseDown={onClose}>
       <div className="sl-dialog" role="alertdialog" aria-label={title} onMouseDown={(e) => e.stopPropagation()}>
         <h2>{title}</h2>
         {children}
-        <div>
-          <button type="button" onClick={onClose} style={btnGhost}>Cancel</button>
-          <button type="button" onClick={onYes} style={danger ? { ...btnPrimary, background: "#b91c1c" } : btnPrimary}>{yes}</button>
-        </div>
+        <footer>
+          <button type="button" onClick={onClose} style={btnGhost}>{no}</button>
+          <button type="button" onClick={onYes} disabled={off} style={{ ...btnPrimary, ...(danger ? { background: "#b91c1c" } : {}), ...(off ? { opacity: 0.45, cursor: "not-allowed" } : {}) }}>{yes}</button>
+        </footer>
       </div>
-    </div>
+    </Veil>
   );
 }
 
@@ -301,10 +308,14 @@ button.sl-row:hover .sl-row-go { color: var(--gold-dark); }
 .sl-menu button:hover, .sl-menu button:focus-visible { background: var(--bg); }
 
 .sl-veil { position: fixed; inset: 0; z-index: 4000; display: grid; place-items: center; padding: 16px; background: rgba(15,23,42,.55); }
-.sl-dialog { width: min(440px, 100%); padding: 22px 24px; border-radius: 14px; background: var(--surface); box-shadow: 0 26px 60px rgba(0,0,0,.35); }
+.sl-dialog { width: min(440px, 100%); max-height: calc(100vh - 32px); overflow-y: auto; padding: 22px 24px; border-radius: 14px; background: var(--surface); box-shadow: 0 26px 60px rgba(0,0,0,.35); }
 .sl-dialog h2 { margin: 0 0 8px; font-size: 17px; font-weight: 800; }
 .sl-dialog p { margin: 0 0 10px; font-size: 13px; line-height: 1.55; color: var(--muted); }
-.sl-dialog div { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
+.sl-dialog footer { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
+.sl-dialog .sl-either { grid-template-columns: 1fr; margin-top: 4px; }
+.sl-sure { display: flex; align-items: flex-start; gap: 11px; margin: 14px 0 0; padding: 12px 13px; border: 1.5px solid #dc2626; border-radius: 10px; font-size: 13px; line-height: 1.5; color: var(--text); cursor: pointer; }
+.sl-sure input { flex: 0 0 auto; width: 19px; height: 19px; margin: 1px 0 0; accent-color: #b91c1c; }
+.sl-sure b { display: block; font-weight: 700; }
 
 /* ── Pay salary ── */
 .sl-ok { color: #15803d; }

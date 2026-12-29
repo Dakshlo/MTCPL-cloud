@@ -17,7 +17,7 @@ import { useState } from "react";
 import { Combobox } from "@/app/(app)/invoicing/_ui/combobox";
 import { PF_WAGE_CEILING } from "@/lib/salary-permissions";
 import { btnGhost, btnPrimary, inr } from "./salary-client";
-import { Who } from "./_ui/salary-parts";
+import { Veil, Who } from "./_ui/salary-parts";
 import type { Missing, SalaryEmployee } from "./salary-types";
 
 export function EmployeeSheet({ emp, startUnit = "", startDesig = "", missing = [], payMonth, organizations, designations, onSave, onClose }: {
@@ -152,7 +152,7 @@ export function EmployeeSheet({ emp, startUnit = "", startDesig = "", missing = 
   // A click outside does not close it: half a bank account number is
   // too easy to lose that way, and Cancel is always on screen.
   return (
-    <div className="sl-veil">
+    <Veil>
       <form
         className="sl-sheet" style={{ width: "min(720px, 100%)" }} role="dialog" aria-modal="true" aria-label={emp ? `Edit ${emp.name}` : "Add employee"} autoComplete="off"
         onSubmit={(e) => { e.preventDefault(); if (canSave) onSave(new FormData(e.currentTarget)); }}
@@ -168,6 +168,6 @@ export function EmployeeSheet({ emp, startUnit = "", startDesig = "", missing = 
           <button type="submit" disabled={!canSave} style={{ ...btnPrimary, opacity: canSave ? 1 : 0.5 }}>{emp ? "Save" : "Add employee"}</button>
         </footer>
       </form>
-    </div>
+    </Veil>
   );
 }

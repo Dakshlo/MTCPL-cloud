@@ -11,6 +11,7 @@
 
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { StillBackground } from "@/lib/use-still-background";
 import { DesigChip } from "./_ui/salary-ui";
 import { parseSalaryImportAction, importSalaryEmployeesAction } from "./actions";
 
@@ -82,6 +83,7 @@ export function SalaryImportButton() {
       <button type="button" onClick={() => { setOpen(true); reset(); }} style={btnGhost}>⬆ Import from Excel</button>
       {open && (
         <div onMouseDown={() => { if (!busy) { setOpen(false); reset(); } }} style={{ position: "fixed", inset: 0, zIndex: 4000, background: "rgba(15,23,42,0.55)", display: "grid", placeItems: "center", padding: 16, overflowY: "auto" }}>
+          <StillBackground />
           <div onMouseDown={(e) => e.stopPropagation()} style={{ width: "min(1040px, 100%)", background: "var(--surface, #fff)", borderRadius: 16, padding: "20px 24px", boxShadow: "0 26px 60px rgba(0,0,0,0.35)", maxHeight: "94vh", display: "flex", flexDirection: "column" }}>
             <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 8 }}>
               <div style={{ fontSize: 17, fontWeight: 900 }}>⬆ Import employees from Excel</div>

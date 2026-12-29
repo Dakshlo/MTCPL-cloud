@@ -103,6 +103,8 @@ function goBack(fd: FormData, fallbackPage: "employees" | "pay", toast: string, 
   redirect(`${base}?${q.toString()}`, step ? RedirectType.push : RedirectType.replace);
 }
 
+const BATCH_MOVED = "This batch changed after you opened it. Nothing was done. Check it and try again";
+
 async function guard() {
   const { profile } = await requireAuth();
   if (!canUseSalary(profile)) redirect("/");
@@ -526,17 +528,24 @@ export async function dropSalaryBatchAction(formData: FormData): Promise<void> {
   };
   const batchId = txt(formData, "batch_id");
   if (!batchId) go("Missing batch");
-  const { data: batch } = await admin.from("salary_batches").select("id, status, hdfc_generated_at").eq("id", batchId).maybeSingle();
+  const { data: batch } = await admin.from("salary_batches").select("id, label, month, status, hdfc_generated_at").eq("id", batchId).maybeSingle();
   if (!batch) go("This batch is already deleted");
-  const b = batch as { status: string; hdfc_generated_at: string | null };
+  const b = batch as { label: string; month: string; status: string; hdfc_generated_at: string | null };
   if (b.status === "paid") go("This batch is already paid, so it can't be deleted");
-  if (b.hdfc_generated_at) go("The bank file is already downloaded. The owner must allow the file again before deleting");
+  if (b.hdfc_generated_at) {
+    if (!["owner", "developer"].includes(profile.role)) go("The bank file is already downloaded. Only the owner can cancel this batch now");
+    // Asked from a screen that did not know about the file: they were never
+    // asked whether it went to HDFC.
+    if (txt(formData, "filed_at") !== b.hdfc_generated_at) go(BATCH_MOVED);
+  }
   const { count: paidCount } = await admin.from("salary_payments").select("id", { count: "exact", head: true }).eq("batch_id", batchId).eq("status", "paid");
   if ((paidCount ?? 0) > 0) go("Some people in this batch are already paid, so it can't be deleted");
-  const { error: delRows } = await admin.from("salary_payments").delete().eq("batch_id", batchId).eq("status", "draft");
+  const { data: gone, error: delRows } = await admin.from("salary_payments").delete().eq("batch_id", batchId).eq("status", "draft").select("employee_id, attendance_days, net");
   if (delRows) go(`Could not delete the batch: ${delRows.message}`);
   await admin.from("salary_batches").delete().eq("id", batchId);
-  void logAudit(profile.id, "salary_batch_dropped", "salary_batch", batchId, {});
+  // Who was to get what. If the file turns out to have been uploaded after
+  // all, this is the only place left that says so.
+  void logAudit(profile.id, "salary_batch_dropped", "salary_batch", batchId, { label: b.label, month: b.month, filed_at: b.hdfc_generated_at, rows: gone ?? [] });
   revalidatePath("/salary");
   go("Batch deleted");
 }
@@ -571,6 +580,11 @@ export async function markSalaryBatchPaidAction(formData: FormData): Promise<voi
   const go = (t: string): never => goBack(formData, "pay", t);
   const batchId = txt(formData, "batch_id");
   if (!batchId) go("Missing batch");
+  // The owner can take a batch back while the accountant still has it open
+  // at this step. That old screen must not mark it paid.
+  const { data: is } = await admin.from("salary_batches").select("hdfc_generated_at").eq("id", batchId).maybeSingle();
+  if (!is) go("This batch was deleted. Nothing was marked as paid");
+  if (((is as { hdfc_generated_at: string | null }).hdfc_generated_at ?? "") !== txt(formData, "filed_at")) go(BATCH_MOVED);
   const now = new Date().toISOString();
   const { data, error } = await admin.from("salary_payments")
     .update({ status: "paid", paid_at: now, paid_by: profile.id } as never)
@@ -632,6 +646,28 @@ export async function unlockBatchHdfcAction(formData: FormData): Promise<void> {
   void logAudit(profile.id, "salary_batch_hdfc_unlocked", "salary_batch", batchId, {});
   revalidatePath("/salary");
   go("The bank file can be downloaded again");
+}
+
+/** Owner/developer only: cancel the bank file and go back to editing. The
+ *  approval goes with it, because the amounts are open again and what was
+ *  approved may not be what gets paid. unlockBatchHdfcAction is for a LOST
+ *  file: same amounts, so its approval stands. */
+export async function reopenSalaryBatchAction(formData: FormData): Promise<void> {
+  const { profile, admin } = await guard();
+  const go = (t: string): never => goBack(formData, "pay", t);
+  if (!["owner", "developer"].includes(profile.role)) go("Only the owner can cancel a bank file");
+  const batchId = txt(formData, "batch_id");
+  const filedAt = txt(formData, "filed_at");
+  if (!batchId || !filedAt) go("Missing batch");
+  const { data, error } = await admin.from("salary_batches")
+    .update({ hdfc_generated_at: null, hdfc_generated_by: null, approved_at: null, approved_by: null } as never)
+    .eq("id", batchId).eq("status", "draft").eq("hdfc_generated_at", filedAt)
+    .select("id");
+  if (error) go(`Could not take it back: ${error.message}`);
+  if ((data ?? []).length === 0) go(BATCH_MOVED);
+  void logAudit(profile.id, "salary_batch_reopened", "salary_batch", batchId, { filed_at: filedAt });
+  revalidatePath("/salary");
+  go("Taken back. You can change days and amounts now");
 }
 
 /** Revert ONE paid row to draft — owner/developer only (mistake fix). */

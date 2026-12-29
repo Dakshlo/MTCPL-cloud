@@ -16,6 +16,7 @@ import Link from "next/link";
 import { FinanceLoadingOverlay } from "@/components/finance-loading-overlay";
 import { designationColor } from "@/lib/salary-designation-color";
 import { compareUnits } from "@/lib/salary-units";
+import { useStillBackground } from "@/lib/use-still-background";
 import { KpiCard, KpiRow, segStyle, NO_DESIG, NO_ORG } from "./_ui/salary-ui";
 import type { SalaryEmployee, SalaryPaymentRow, SalaryBatch, PaidRow, PendingBatch } from "./salary-types";
 import { Confirm, SalaryStyles } from "./_ui/salary-parts";
@@ -115,6 +116,7 @@ export function EmployeeTimelineModal({ emp, onClose }: { emp: SalaryEmployee; o
   const fmt = (v: string) => { const n = Number(v.replace(/,/g, "")); return v !== "" && /^[\d.]+$/.test(v) && Number.isFinite(n) ? n.toLocaleString("en-IN") : (v || "—"); };
   const label = (ev: TimelineEvent) => ev.added ? "➕ Employee added" : ev.action === "salary_employee_activated" ? "▶ Re-activated" : ev.action === "salary_employee_deactivated" ? "⏸ Deactivated" : "✎ Edited";
 
+  useStillBackground();
   return (
     <div onMouseDown={onClose} style={{ position: "fixed", inset: 0, zIndex: 4000, background: "rgba(15,23,42,0.55)", display: "grid", placeItems: "center", padding: 16, overflowY: "auto" }}>
       <div onMouseDown={(e) => e.stopPropagation()} style={{ width: "min(560px, 100%)", background: "var(--surface, #fff)", borderRadius: 16, padding: "20px 24px", boxShadow: "0 26px 60px rgba(0,0,0,0.35)", maxHeight: "90vh", overflowY: "auto" }}>
