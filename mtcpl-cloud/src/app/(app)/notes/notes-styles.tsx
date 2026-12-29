@@ -249,6 +249,28 @@ export function NotesStyles() {
   width: auto; min-width: 18px; text-align: right;
 }
 
+/* "+ Sub-point" and "← Back", beside the words of the line being
+   written. Only that line shows them. */
+.nb-row--list { cursor: text; }
+.nb-row--list .nb-line { flex: 0 1 auto; min-width: 3.5em; }
+.nb-subtools { display: none; flex: 0 0 auto; gap: 6px; padding: 4px 0 0 8px; }
+.nb-row--list:focus-within .nb-subtools { display: flex; }
+.nb-subbtn {
+  border: 1px solid var(--border); border-radius: 7px; background: var(--surface);
+  padding: 3px 9px; cursor: pointer; white-space: nowrap; color: var(--muted);
+  font-family: system-ui, -apple-system, sans-serif; font-size: 12px;
+  font-weight: 700; line-height: 1.4;
+}
+.nb-subbtn:hover { border-color: var(--gold); color: var(--text); }
+/* Narrow screens: under the words, or a long line would be squeezed
+   into half its width the moment it was tapped. */
+@media (max-width: 860px) {
+  .nb-row--list:focus-within { flex-wrap: wrap; }
+  .nb-row--list:focus-within .nb-line { flex: 1 1 calc(100% - 4em); }
+  .nb-row--list .nb-subtools { flex-basis: 100%; padding: 0 0 6px 25px; }
+  .nb-subbtn { padding: 7px 13px; font-size: 13px; }
+}
+
 .nb-check {
   flex: 0 0 auto; width: 17px; height: 17px; margin-top: 6px;
   border: 1.5px solid color-mix(in srgb, var(--muted) 60%, transparent);

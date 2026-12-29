@@ -489,6 +489,55 @@ export function BlockEditor({
     return true;
   };
 
+  /**
+   * The "+ Sub-point" button: a point UNDER this one.
+   *
+   * Tab has done this since the sub-lines were built, and nobody found
+   * it, because nothing on the screen said so and a phone has no Tab.
+   *
+   * An empty line becomes the sub-point itself. A line with words in
+   * it keeps them and gets a new line at the end of whatever is
+   * already under it, which is where the next point belongs.
+   */
+  const canSub = (i: number) => {
+    const b = blocks[i];
+    const d = indentOf(b);
+    return b.text.trim() === ""
+      ? d < ceilingUnder(i > 0 ? blocks[i - 1] : null)
+      : d < MAX_INDENT;
+  };
+
+  const addSub = (i: number) => {
+    const b = blocks[i];
+    if (!canSub(i)) return;
+    if (b.text.trim() === "") {
+      if (shift(i, 1)) focusWanted.current = { id: b.id, at: "end" };
+      return;
+    }
+    const d = indentOf(b);
+    let end = i + 1;
+    while (end < blocks.length && canIndent(blocks[end].type) && indentOf(blocks[end]) > d) end++;
+    // Pressed twice: go back to the blank one waiting there, rather
+    // than stacking up empty numbers.
+    const last = blocks[end - 1];
+    if (end - 1 > i && last.text.trim() === "" && indentOf(last) === d + 1) {
+      focusWanted.current = { id: last.id, at: "end" };
+      setBlocks(blocks.slice());
+      return;
+    }
+    const fresh = newBlock(b.type, "", d + 1);
+    if (b.type === "todo") fresh.checked = false;
+    const next = blocks.slice();
+    next.splice(end, 0, fresh);
+    setBlocks(next);
+    onDirty();
+    focusWanted.current = { id: fresh.id, at: "start" };
+  };
+
+  const stepOut = (i: number) => {
+    if (shift(i, -1)) focusWanted.current = { id: blocks[i].id, at: "end" };
+  };
+
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>, i: number) => {
     const b = blocks[i];
     const el = e.currentTarget;
@@ -640,11 +689,21 @@ export function BlockEditor({
         // the depth of a line that cannot carry one, and a screen that
         // kept drawing it would quietly disagree with the next reload.
         const depth = canIndent(b.type) ? indentOf(b) : 0;
+        const isList = b.type === "bullet" || b.type === "number" || b.type === "todo";
 
         return (
           <div
             key={b.id}
-            className={`nb-row nb-row--${b.type}`}
+            className={`nb-row nb-row--${b.type}${isList ? " nb-row--list" : ""}`}
+            /* A list line is only as wide as its words, so its buttons
+               can sit beside them. The blank paper to the right still
+               has to put the caret on the line. */
+            onMouseDown={isList ? (e) => {
+              if (e.target !== e.currentTarget) return;
+              e.preventDefault();
+              focusWanted.current = { id: b.id, at: "end" };
+              setBlocks(blocks.slice());
+            } : undefined}
             /* An inline style rather than a class per depth: it is one
                number, and four classes that only differ by a padding
                is four things to keep in step with MAX_INDENT. */
@@ -685,6 +744,21 @@ export function BlockEditor({
               onPaste={(e) => onPaste(e, i)}
               onBlur={() => { if (slash?.id === b.id) setSlash(null); }}
             />
+
+            {isList && (canSub(i) || depth > 0) && (
+              <div className="nb-subtools">
+                {canSub(i) && (
+                  <SubButton onPress={() => addSub(i)} title="Write a point under this one (Tab key)">
+                    + Sub-point
+                  </SubButton>
+                )}
+                {depth > 0 && (
+                  <SubButton onPress={() => stepOut(i)} title="Move this line back out (Shift + Tab)">
+                    ← Back
+                  </SubButton>
+                )}
+              </div>
+            )}
 
             {b.type === "remind" && (
               <RemindControl
@@ -733,6 +807,30 @@ export function BlockEditor({
         }}
       />
     </div>
+  );
+}
+
+/** mousedown, not click, so the caret never leaves the line and a
+ *  phone's keyboard stays up. The click branch is for a screen reader,
+ *  which presses without a mouse (detail 0). */
+function SubButton({
+  onPress, title, children,
+}: {
+  onPress: () => void;
+  title: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      tabIndex={-1}
+      className="nb-subbtn"
+      title={title}
+      onMouseDown={(e) => { e.preventDefault(); if (e.button === 0) onPress(); }}
+      onClick={(e) => { if (e.detail === 0) onPress(); }}
+    >
+      {children}
+    </button>
   );
 }
 
