@@ -14,7 +14,7 @@
  * Unit and job live in the ADDRESS, not in state. The browser's Back
  * button then walks out the way you walked in, and a save — which
  * redirects through the server — comes back to the same unit and job
- * (ReturnCtx carries both).
+ * (`act` carries both).
  *
  * Search always looks across every unit. Somebody searching a name does
  * not necessarily know which unit the man is in, and "no match" when he
@@ -26,12 +26,13 @@ import { useSearchParams } from "next/navigation";
 import { FinanceLoadingOverlay } from "@/components/finance-loading-overlay";
 import { unitNumber } from "@/lib/salary-units";
 import { NO_DESIG, NO_ORG } from "./_ui/salary-ui";
-import { Confirm, RailItem, RowMenu, SalaryStyles } from "./_ui/salary-parts";
+import { Confirm, RailItem, RowMenu, SalaryStyles, hold, keptView, useNoteView, useStay } from "./_ui/salary-parts";
 import {
-  Empty, EmployeeModal, EmployeeTimelineModal, Hero, btnGhost, btnPrimary, groupByOrgDesig, inr,
+  Empty, EmployeeTimelineModal, Hero, btnGhost, btnPrimary, groupByOrgDesig, inr,
 } from "./salary-client";
 import { SalaryImportButton } from "./salary-import";
-import { deleteSalaryEmployeeAction, toggleSalaryEmployeeAction } from "./actions";
+import { EmployeeSheet } from "./employee-sheet";
+import { deleteSalaryEmployeeAction, toggleSalaryEmployeeAction, upsertSalaryEmployeeAction } from "./actions";
 import type { SalaryEmployee } from "./salary-types";
 
 type Unit = ReturnType<typeof groupByOrgDesig<SalaryEmployee>>["orgGroups"][number];
@@ -59,12 +60,14 @@ export function EmployeesView({ employees, organizations, designations, isBoss, 
   employees: SalaryEmployee[]; organizations: string[]; designations: string[]; isBoss: boolean; toast?: string;
 }) {
   const at = useSearchParams();
-  const [q, setQ] = useState("");
+  const [q, setQ] = useState(() => keptView<string>("employees") ?? "");
+  useNoteView("employees", q);
   const [editEmp, setEditEmp] = useState<SalaryEmployee | "new" | null>(null);
   const [timelineEmp, setTimelineEmp] = useState<SalaryEmployee | null>(null);
   const [deleteEmp, setDeleteEmp] = useState<SalaryEmployee | null>(null);
   const [busy, startBusy] = useTransition();
   const [busyLabel, setBusyLabel] = useState("");
+  useStay(busy, toast);
 
   const units = useMemo(
     () => groupByOrgDesig(employees, (e) => e.organization, (e) => e.designation).orgGroups,
@@ -87,13 +90,14 @@ export function EmployeesView({ employees, organizations, designations, isBoss, 
     setQ("");
   };
 
-  const act = (label: string, action: (fd: FormData) => Promise<void>, fields: Record<string, string>) => {
-    const fd = new FormData();
-    for (const [k, v] of Object.entries(fields)) fd.set(k, v);
+  const act = (label: string, action: (fd: FormData) => Promise<void>, fields: Record<string, string> | FormData) => {
+    const fd = fields instanceof FormData ? fields : new FormData();
+    if (!(fields instanceof FormData)) for (const [k, v] of Object.entries(fields)) fd.set(k, v);
     fd.set("return_page", "employees");
     fd.set("return_unit", at.get("unit") ?? "");
     fd.set("return_desig", at.get("desig") ?? "");
     setBusyLabel(label);
+    hold();
     startBusy(async () => { await action(fd); });
   };
 
@@ -217,11 +221,12 @@ export function EmployeesView({ employees, organizations, designations, isBoss, 
       )}
 
       {editEmp && (
-        <EmployeeModal
+        <EmployeeSheet
           emp={editEmp === "new" ? null : editEmp}
           startUnit={unit && unit.org !== NO_ORG ? unit.org : ""}
           startDesig={desig && desig !== NO_DESIG ? desig : ""}
           organizations={organizations} designations={designations} onClose={() => setEditEmp(null)}
+          onSave={(fd) => { setEditEmp(null); act("Saving…", upsertSalaryEmployeeAction, fd); }}
         />
       )}
       {timelineEmp && <EmployeeTimelineModal emp={timelineEmp} onClose={() => setTimelineEmp(null)} />}
@@ -286,7 +291,7 @@ function PeopleTable({ groups, sharesAccount, isBoss, onEdit, onTimeline, onDele
                 const benef = (e.beneficiaryName ?? "").trim();
                 const showBenef = benef && !e.name.trim().toUpperCase().startsWith(benef.toUpperCase());
                 return (
-                  <tr key={e.id} className={e.isActive ? undefined : "sl-off"}>
+                  <tr key={e.id} data-row={e.id} className={e.isActive ? undefined : "sl-off"}>
                     <td>
                       <b className="sl-name">{e.name}{!e.isActive && <i className="sl-tag">Inactive</i>}</b>
                       <small>{[g.showJob ? e.designation : null, e.phone].filter(Boolean).join(" · ") || "No phone"}</small>

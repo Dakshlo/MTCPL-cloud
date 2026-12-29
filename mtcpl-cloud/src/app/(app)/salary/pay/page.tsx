@@ -8,7 +8,7 @@ import { redirect } from "next/navigation";
 import { requireAuth } from "@/lib/auth";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { canUseSalary } from "@/lib/salary-permissions";
-import { loadPayMonth } from "../_data";
+import { desigOptions, loadPayMonth, orgOptions } from "../_data";
 import { PayView } from "../pay-view";
 import { MigrationBanner } from "../_migration-banner";
 
@@ -36,6 +36,8 @@ export default async function PaySalaryPage({ searchParams }: { searchParams: Pr
       <MigrationBanner needsMigration={needsMigration} needs193={needs193} needs198={needs198} />
       <PayView
         employees={employees}
+        organizations={orgOptions(employees)}
+        designations={desigOptions(employees)}
         monthYm={monthYm}
         monthRows={monthRows}
         batches={batches}

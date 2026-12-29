@@ -6,7 +6,7 @@
  * the "are you sure" box.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { btnGhost, btnPrimary } from "../salary-client";
 
@@ -15,6 +15,66 @@ export function RailItem({ label, n, on, onClick }: { label: string; n: React.Re
     <button type="button" className="sl-rail-item" aria-current={on ? "true" : undefined} onClick={onClick}>
       <span>{label}</span><b>{n}</b>
     </button>
+  );
+}
+
+/**
+ * Stay where you were after a save: same place in the list, same search,
+ * same designation.
+ *
+ * A save comes back through a redirect, which builds the page afresh and
+ * lands at the top: correcting the 80th person of 107 meant finding the
+ * 81st again. So it is remembered out here, not in the component, which
+ * does not survive. Browser only: both are written by clicks and effects.
+ *
+ * What is kept is a ROW and how far down the window it was, because the
+ * list moves when somebody leaves the "to fix" box above it. Rows carry
+ * data-row.
+ */
+let held: { at: number; y: number; id: string | null; top: number } | null = null;
+let seen: { key: string; view: unknown } | null = null;
+
+/** Call `hold()` as a save starts. */
+export function hold() {
+  const row = [...document.querySelectorAll<HTMLElement>("tr[data-row]")].find((r) => {
+    const top = r.getBoundingClientRect().top;
+    return top > 100 && top < window.innerHeight;
+  });
+  held = { at: Date.now(), y: window.scrollY, id: row?.dataset.row ?? null, top: row?.getBoundingClientRect().top ?? 0 };
+}
+/** What this screen showed when the save began. Nothing on an ordinary visit. */
+export function keptView<T>(key: string): T | undefined {
+  return held && Date.now() - held.at < 30_000 && seen?.key === key ? (seen.view as T) : undefined;
+}
+export function useNoteView(key: string, view: unknown) {
+  useEffect(() => { seen = { key, view }; });
+}
+export function useStay(busy: boolean, toast: string | undefined) {
+  useLayoutEffect(() => {
+    if (busy || !toast || !held) return;
+    const was = held;
+    held = null;
+    if (Date.now() - was.at > 30_000) return;
+    // Next scrolls up in this same commit, after this runs; the next frame
+    // is after that and still before anything is drawn.
+    requestAnimationFrame(() => {
+      const row = was.id ? document.querySelector<HTMLElement>(`tr[data-row="${CSS.escape(was.id)}"]`) : null;
+      window.scrollTo({ top: row ? window.scrollY + row.getBoundingClientRect().top - was.top : was.y, behavior: "instant" });
+    });
+  }, [busy, toast]);
+}
+
+/** Whose box this is. A band that does not scroll away, and the father's
+ *  name beside the name: there are two Dinesh Kumars in one unit. */
+export function Who({ doing, name, father, facts, children }: { doing: string; name: string; father?: string | null; facts: Array<string | null | undefined>; children?: React.ReactNode }) {
+  const rest = facts.filter(Boolean);
+  return (
+    <header className="sl-who">
+      <span>{doing}</span>
+      <h2>{name}</h2>
+      {(father || rest.length > 0) && <p>{father && <span>Father / husband: <b>{father}</b></span>}{rest.map((f) => <span key={f}>{f}</span>)}</p>}
+      {children}
+    </header>
   );
 }
 
@@ -270,7 +330,10 @@ button.sl-row:hover .sl-row-go { color: var(--gold-dark); }
 .sl-next.quiet { border-color: var(--border); background: var(--bg); }
 .sl-fill { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
 .sl-fix { margin: 6px 0 0; padding: 0; list-style: none; }
-.sl-fix a { color: var(--gold-dark); font-weight: 700; }
+.sl-fix li { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) 104px; align-items: center; gap: 4px 16px; padding: 7px 0; border-top: 1px solid var(--gold-border); }
+.sl-fix li:first-child { border-top: none; }
+.sl-fix b { font-weight: 700; }
+.sl-fix small { margin-left: 7px; font-size: 12px; color: var(--muted); }
 
 .sl-paytable table { min-width: 724px; }
 .sl-paytable th:nth-child(1) { width: 22%; }
@@ -300,6 +363,29 @@ button.sl-row:hover .sl-row-go { color: var(--gold-dark); }
 .sl-sheet > header { padding: 18px 22px 14px; border-bottom: 1px solid var(--border); }
 .sl-sheet h2 { margin: 0; font-size: 17px; font-weight: 800; }
 .sl-sheet > header p { margin: 3px 0 0; font-size: 13px; color: var(--muted); }
+/* Dark on purpose: nothing else on these pages is, so whose box this is
+   is the first thing read. */
+.sl-sheet > header.sl-who { padding: 16px 24px 17px; border-bottom: none; background: var(--text); color: var(--surface); }
+.sl-who > span { font-size: 12.5px; font-weight: 600; opacity: .8; }
+.sl-sheet > .sl-who h2 { margin: 2px 0 0; font-size: 25px; line-height: 1.2; letter-spacing: -.01em; overflow-wrap: anywhere; }
+.sl-sheet > .sl-who p { display: flex; flex-wrap: wrap; gap: 3px 18px; margin: 6px 0 0; font-size: 14px; color: inherit; }
+.sl-who button { margin: 8px 0 0; padding: 0; border: none; background: none; cursor: pointer; font: inherit; font-size: 13px; font-weight: 600; color: inherit; text-decoration: underline; text-underline-offset: 3px; }
+.sl-parts section { padding: 18px 0 20px; border-top: 1px solid var(--border-light); }
+.sl-parts section:first-child { padding-top: 4px; border-top: none; }
+.sl-parts section.need { margin-bottom: 14px; padding: 15px 17px 18px; border: 1px solid var(--gold-border); border-radius: 12px; background: var(--gold-subtle); }
+.sl-parts section.need + section:not(.need) { border-top: none; padding-top: 6px; }
+.sl-parts h3 { margin: 0 0 11px; font-size: 14.5px; font-weight: 800; }
+.sl-parts section > p { margin: 11px 0 0; font-size: 12.5px; color: var(--muted); }
+.sl-parts small { display: block; margin-top: 4px; font-size: 11.5px; font-weight: 500; }
+.sl-either { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.sl-either button { padding: 10px 13px; border: 1.5px solid var(--border); border-radius: 10px; background: var(--surface); text-align: left; cursor: pointer; font: inherit; font-size: 12.5px; color: var(--muted); }
+.sl-either b { display: block; font-size: 14px; font-weight: 700; color: var(--text); }
+.sl-either [aria-checked="true"] { border-color: var(--gold-dark); background: var(--gold-subtle); }
+.sl-either [aria-checked="true"] b { color: var(--gold-dark); }
+.sl-cut { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 6px 14px; align-items: start; }
+.sl-cut + .sl-cut { margin-top: 12px; }
+.sl-tick { display: flex; align-items: center; gap: 9px; padding-top: 28px; font-size: 13.5px; font-weight: 700; cursor: pointer; }
+.sl-tick input { width: 18px; height: 18px; accent-color: var(--gold-dark); }
 .sl-sheet-body { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 22px; }
 .sl-sheet > footer { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 14px 22px; border-top: 1px solid var(--border); background: var(--bg); }
 .sl-sheet > footer > :first-child { margin-right: auto; }
@@ -320,12 +406,36 @@ button.sl-row:hover .sl-row-go { color: var(--gold-dark); }
 .sl-form label { display: block; font-size: 12.5px; font-weight: 600; color: var(--muted); }
 .sl-form .wide { grid-column: 1 / -1; }
 .sl-form input { display: block; width: 100%; margin-top: 4px; padding: 9px 11px; font: inherit; font-size: 14px; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 9px; }
+.sl-form input:focus { outline: none; border-color: var(--gold-dark); box-shadow: 0 0 0 3px var(--gold-subtle); }
+.sl-form input:disabled { opacity: .55; }
+.sl-form input.caps { text-transform: uppercase; }
+/* Marked only while it is still empty. */
+.sl-form input.need { background: var(--surface); }
+.sl-form input.need:placeholder-shown { border: 2px solid #d97706; }
 .sl-sum { margin: 16px 0 0; padding: 12px 15px; border-radius: 10px; background: var(--bg); font-size: 13px; }
 .sl-sum div { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; font-variant-numeric: tabular-nums; }
 .sl-sum div:last-child { margin-top: 6px; padding-top: 9px; border-top: 1px solid var(--border); font-size: 15px; font-weight: 800; }
 @container (max-width: 860px) {
   .sl-row { flex-wrap: wrap; }
   .sl-row-n, .sl-row-amt, .sl-row-state { flex: 0 0 auto; text-align: left; }
+}
+/* A phone held sideways: the name stays, the band gets out of the way. */
+@media (max-height: 480px) {
+  .sl-veil { padding: 6px; }
+  .sl-sheet { max-height: calc(100vh - 12px); }
+  .sl-sheet > header.sl-who { padding: 8px 20px 9px; }
+  .sl-sheet > .sl-who h2 { margin: 0; font-size: 20px; }
+  .sl-sheet > .sl-who p { margin-top: 1px; font-size: 13px; }
+  .sl-who > span { display: none; }
+  .sl-sheet > footer { padding: 7px 20px; }
+}
+@media (max-width: 640px) {
+  .sl-parts .sl-form { grid-template-columns: minmax(0, 1fr); }
+  .sl-cut { grid-template-columns: minmax(0, 1fr); }
+  .sl-tick { padding-top: 0; }
+  .sl-fix li { grid-template-columns: minmax(0, 1fr) auto; }
+  .sl-fix li > :nth-child(2) { grid-row: 2; }
+  .sl-fix li > button { grid-row: 1 / span 2; grid-column: 2; }
 }
 `}</style>
   );

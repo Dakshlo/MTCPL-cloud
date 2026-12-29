@@ -23,16 +23,17 @@ import { FinanceLoadingOverlay } from "@/components/finance-loading-overlay";
 import { daysInSalaryMonth, payFigures } from "@/lib/salary-permissions";
 import { compareUnits, unitNumber } from "@/lib/salary-units";
 import { NO_DESIG, NO_ORG } from "./_ui/salary-ui";
-import { Confirm, RailItem, RowMenu, SalaryStyles } from "./_ui/salary-parts";
+import { Confirm, RailItem, RowMenu, SalaryStyles, Who, hold, keptView, useNoteView, useStay } from "./_ui/salary-parts";
 import {
   Hero, PfExportControl, RegisterExportControl, btnGhost, btnPrimary, dayShort, groupByOrgDesig, inr, monthLabel, shiftMonth,
 } from "./salary-client";
 import {
   approveSalaryBatchAction, dropSalaryBatchAction, groupUnbatchedIntoBatchAction, markSalaryBatchPaidAction,
   prepareSalaryBatchAction, removeSalaryPaymentAction, saveDaysAction, unlockBatchHdfcAction,
-  unmarkSalaryPaymentPaidAction, updateSalaryPaymentAction,
+  unmarkSalaryPaymentPaidAction, updateSalaryPaymentAction, upsertSalaryEmployeeAction,
 } from "./actions";
-import type { SalaryBatch, SalaryEmployee, SalaryPaymentRow } from "./salary-types";
+import { EmployeeSheet } from "./employee-sheet";
+import { missingOf, type Missing, type SalaryBatch, type SalaryEmployee, type SalaryPaymentRow } from "./salary-types";
 
 const people = (n: number) => `${n} employee${n === 1 ? "" : "s"}`;
 const unitName = (org: string) => (org === NO_ORG ? "No unit set" : org);
@@ -42,19 +43,25 @@ const jobOf = (x: { designation: string | null }) => (x.designation ?? "").trim(
 const total = (rows: SalaryPaymentRow[]) => rows.reduce((a, r) => a + r.net, 0);
 const amt = (n: number) => (n ? n.toLocaleString("en-IN", { maximumFractionDigits: 2 }) : "–");
 
+/** What a person's details still lack, in words. */
+function lackText(m: Missing[]): string {
+  const bank = m.includes("account") ? (m.includes("ifsc") ? "bank account and IFSC" : "bank account") : m.includes("ifsc") ? "IFSC" : "";
+  const all = [m.includes("salary") ? "salary" : "", bank].filter(Boolean).join(", ");
+  return all && `${all.charAt(0).toUpperCase()}${all.slice(1)} missing`;
+}
+
 /** Where a batch stands, and what is stopping it. */
 function standing(batch: SalaryBatch, rows: SalaryPaymentRow[], approvalOn: boolean) {
   const draft = rows.filter((r) => r.status === "draft");
   const noDays = draft.filter((r) => r.salaryType === "variable" && r.attendanceDays == null);
-  const noBank = draft.filter((r) => !r.hasBank);
   // The bank refuses the whole file over one zero, so it is caught here.
-  const zero = draft.filter((r) => !noDays.includes(r) && !(r.net > 0));
+  const fix = draft.filter((r) => !r.hasBank || (!noDays.includes(r) && !(r.net > 0)));
   const paid = batch.status === "paid" || draft.length === 0;
   const filed = !paid && !!batch.hdfcGeneratedAt;
   const approved = !approvalOn || !!batch.approvedAt;
   const next: "paid" | "pay" | "days" | "fix" | "approve" | "file" =
-    paid ? "paid" : filed ? "pay" : noDays.length ? "days" : noBank.length || zero.length ? "fix" : !approved ? "approve" : "file";
-  return { draft, noDays, noBank, zero, paid, filed, approved, next };
+    paid ? "paid" : filed ? "pay" : noDays.length ? "days" : fix.length ? "fix" : !approved ? "approve" : "file";
+  return { draft, noDays, fix, paid, filed, approved, next };
 }
 type Standing = ReturnType<typeof standing>;
 
@@ -63,7 +70,7 @@ function stateText(s: Standing, batch: SalaryBatch): { text: string; tone: strin
     case "paid": return { text: `Paid${batch.paidAt ? ` on ${dayShort(batch.paidAt)}` : ""}`, tone: "sl-ok" };
     case "pay": return { text: "Bank file downloaded. Mark as paid", tone: "sl-wait" };
     case "days": return { text: `Days to enter: ${s.noDays.length}`, tone: "sl-wait" };
-    case "fix": return { text: `${s.noBank.length + s.zero.length} to fix`, tone: "sl-bad" };
+    case "fix": return { text: `${s.fix.length} to fix`, tone: "sl-bad" };
     case "approve": return { text: "Waiting for owner approval", tone: "sl-wait" };
     default: return { text: "Ready for the bank file", tone: "sl-ok" };
   }
@@ -161,10 +168,10 @@ function useDays(monthRows: SalaryPaymentRow[], monthYm: string) {
 
 /* ── The page ──────────────────────────────────────────────────────── */
 
-type Act = (label: string, action: (fd: FormData) => Promise<void>, fields: Record<string, string>) => void;
+type Act = (label: string, action: (fd: FormData) => Promise<void>, fields: Record<string, string> | FormData) => void;
 
-export function PayView({ employees, monthYm, monthRows, batches, approvalEnabled, isBoss, toast }: {
-  employees: SalaryEmployee[]; monthYm: string; monthRows: SalaryPaymentRow[]; batches: SalaryBatch[];
+export function PayView({ employees, organizations, designations, monthYm, monthRows, batches, approvalEnabled, isBoss, toast }: {
+  employees: SalaryEmployee[]; organizations: string[]; designations: string[]; monthYm: string; monthRows: SalaryPaymentRow[]; batches: SalaryBatch[];
   approvalEnabled: boolean; isBoss: boolean; toast?: string;
 }) {
   const at = useSearchParams();
@@ -172,6 +179,7 @@ export function PayView({ employees, monthYm, monthRows, batches, approvalEnable
   const [turning, startTurn] = useTransition();
   const [busy, startBusy] = useTransition();
   const [busyLabel, setBusyLabel] = useState("");
+  useStay(busy, toast);
   const [starting, setStarting] = useState<{ unit: string | null } | null>(null);
   const { rows, save, forget, unsaved } = useDays(monthRows, monthYm);
 
@@ -196,12 +204,13 @@ export function PayView({ employees, monthYm, monthRows, batches, approvalEnable
   const turnTo = (ym: string) => startTurn(() => router.push(`/salary/pay?month=${ym}`));
 
   const act: Act = (label, action, fields) => {
-    const fd = new FormData();
+    const fd = fields instanceof FormData ? fields : new FormData();
+    if (!(fields instanceof FormData)) for (const [k, v] of Object.entries(fields)) fd.set(k, v);
     fd.set("return_page", "pay");
     fd.set("return_month", monthYm);
     fd.set("return_batch", open?.batch.id ?? "");
-    for (const [k, v] of Object.entries(fields)) fd.set(k, v);
     setBusyLabel(label);
+    hold();
     startBusy(async () => { await action(fd); });
   };
 
@@ -213,7 +222,7 @@ export function PayView({ employees, monthYm, monthRows, batches, approvalEnable
       {open ? (
         <BatchScreen
           key={open.batch.id}
-          batch={open.batch} rows={open.rows} monthYm={monthYm} approvalOn={approvalEnabled} isBoss={isBoss}
+          batch={open.batch} rows={open.rows} employees={employees} organizations={organizations} designations={designations} monthYm={monthYm} approvalOn={approvalEnabled} isBoss={isBoss}
           unsaved={unsaved} toast={toast} act={act} save={save} forget={forget} onBack={() => show(null)}
         />
       ) : (
@@ -306,21 +315,28 @@ export function PayView({ employees, monthYm, monthRows, batches, approvalEnable
 
 /* ── One batch ─────────────────────────────────────────────────────── */
 
-function BatchScreen({ batch, rows, monthYm, approvalOn, isBoss, unsaved, toast, act, save, forget, onBack }: {
-  batch: SalaryBatch; rows: Live[]; monthYm: string; approvalOn: boolean; isBoss: boolean; unsaved: number; toast?: string;
+function BatchScreen({ batch, rows, employees, organizations, designations, monthYm, approvalOn, isBoss, unsaved, toast, act, save, forget, onBack }: {
+  batch: SalaryBatch; rows: Live[]; employees: SalaryEmployee[]; organizations: string[]; designations: string[]; monthYm: string; approvalOn: boolean; isBoss: boolean; unsaved: number; toast?: string;
   act: Act; save: (batchId: string, items: Array<{ id: string; days: number | null }>) => void; forget: (id: string) => void; onBack: () => void;
 }) {
-  const [q, setQ] = useState("");
-  const [pick, setPick] = useState<{ org: string; job: string | null } | null>(null);
+  const kept = keptView<{ q: string; picked: { org: string; job: string | null } | null }>(batch.id);
+  const [q, setQ] = useState(kept?.q ?? "");
+  const [picked, setPick] = useState(kept?.picked ?? null);
+  useNoteView(batch.id, { q, picked });
   const [ask, setAsk] = useState<"paid" | "drop" | null>(null);
   const [editId, setEditId] = useState<string | null>(null);
+  const [personId, setPersonId] = useState<string | null>(null);
 
+  const byId = useMemo(() => new Map(employees.map((e) => [e.id, e] as const)), [employees]);
+  const lacking = (r: SalaryPaymentRow) => { const e = byId.get(r.employeeId); return e ? missingOf(e) : []; };
   const s = standing(batch, rows, approvalOn);
   const locked = s.paid || s.filed;
   // One person marked "not paid" again: say who is and who is not.
   const somePaid = !s.paid && rows.some((r) => r.status === "paid");
   const units = useMemo(() => groupByOrgDesig(rows, (r) => r.organization, (r) => r.designation).orgGroups, [rows]);
   const manyUnits = units.length > 1;
+  // The last person of a designation can be moved out of it from here.
+  const pick = picked && units.some((u) => u.org === picked.org && (picked.job === null || u.desigGroups.some(([j]) => j === picked.job))) ? picked : null;
   const waiting = (list: Live[]) => list.filter((r) => s.noDays.includes(r)).length;
 
   const needle = q.trim().toLowerCase();
@@ -346,8 +362,10 @@ function BatchScreen({ batch, rows, monthYm, approvalOn, isBoss, unsaved, toast,
   }, [rows]);
 
   const editing = editId ? rows.find((r) => r.id === editId) ?? null : null;
+  const personRow = personId ? rows.find((r) => r.id === personId) ?? null : null;
+  const person = personRow ? byId.get(personRow.employeeId) ?? null : null;
   const steps = [
-    { t: "Days worked", done: s.paid || s.filed || !(s.noDays.length || s.noBank.length || s.zero.length), now: s.next === "days" || s.next === "fix" },
+    { t: "Days worked", done: s.paid || s.filed || !(s.noDays.length || s.fix.length), now: s.next === "days" || s.next === "fix" },
     ...(approvalOn ? [{ t: "Owner approval", done: s.paid || s.approved, now: s.next === "approve" }] : []),
     { t: "Bank file", done: s.paid || s.filed, now: s.next === "file" },
     { t: "Paid", done: s.paid, now: s.next === "pay" },
@@ -382,6 +400,7 @@ function BatchScreen({ batch, rows, monthYm, approvalOn, isBoss, unsaved, toast,
 
       <NextStep
         s={s} batch={batch} monthYm={monthYm} isBoss={isBoss} somePaid={somePaid} unsaved={unsaved} fillCount={emptyInView.length}
+        lacking={lacking} onPerson={setPersonId} onPay={setEditId}
         onFill={(days) => save(batch.id, emptyInView.map((r) => ({ id: r.id, days })))}
         onApprove={() => act("Approving…", approveSalaryBatchAction, { batch_id: batch.id })}
         onPaid={() => setAsk("paid")}
@@ -430,8 +449,8 @@ function BatchScreen({ batch, rows, monthYm, approvalOn, isBoss, unsaved, toast,
                       <tr className="sl-cap"><td colSpan={9}>{g.title} <span>{g.list.length}</span></td></tr>
                       {g.list.map((r) => (
                         <PayRow
-                          key={r.id} r={r} locked={locked || r.status !== "draft"} twin={twins.get(r.id)} monthYm={monthYm} mark={somePaid}
-                          onDays={(days) => save(batch.id, [{ id: r.id, days }])} onEdit={() => setEditId(r.id)}
+                          key={r.id} r={r} locked={locked || r.status !== "draft"} twin={twins.get(r.id)} lack={lackText(lacking(r))} monthYm={monthYm} mark={somePaid}
+                          onDays={(days) => save(batch.id, [{ id: r.id, days }])} onEdit={() => setEditId(r.id)} onPerson={() => setPersonId(r.id)}
                         />
                       ))}
                     </Fragment>
@@ -469,9 +488,17 @@ function BatchScreen({ batch, rows, monthYm, approvalOn, isBoss, unsaved, toast,
       {editing && (
         <EditSheet
           r={editing} monthYm={monthYm} locked={locked || editing.status !== "draft"} isBoss={isBoss} onClose={() => setEditId(null)}
+          onPerson={() => { setEditId(null); setPersonId(editing.id); }}
           onSave={(fields) => { setEditId(null); forget(editing.id); act("Saving…", updateSalaryPaymentAction, { id: editing.id, ...fields }); }}
           onRemove={() => { setEditId(null); act("Removing…", removeSalaryPaymentAction, { id: editing.id }); }}
           onUnpay={() => { setEditId(null); act("Changing…", unmarkSalaryPaymentPaidAction, { id: editing.id }); }}
+        />
+      )}
+      {person && personRow && (
+        <EmployeeSheet
+          key={personRow.id} emp={person} missing={missingOf(person)} payMonth={monthLabel(monthYm)}
+          organizations={organizations} designations={designations} onClose={() => setPersonId(null)}
+          onSave={(fd) => { setPersonId(null); fd.set("pay_row", personRow.id); act("Saving…", upsertSalaryEmployeeAction, fd); }}
         />
       )}
     </div>
@@ -479,8 +506,9 @@ function BatchScreen({ batch, rows, monthYm, approvalOn, isBoss, unsaved, toast,
 }
 
 /** The one thing to do now. */
-function NextStep({ s, batch, monthYm, isBoss, somePaid, unsaved, fillCount, onFill, onApprove, onPaid }: {
+function NextStep({ s, batch, monthYm, isBoss, somePaid, unsaved, fillCount, lacking, onPerson, onPay, onFill, onApprove, onPaid }: {
   s: Standing; batch: SalaryBatch; monthYm: string; isBoss: boolean; somePaid: boolean; unsaved: number; fillCount: number;
+  lacking: (r: SalaryPaymentRow) => Missing[]; onPerson: (rowId: string) => void; onPay: (rowId: string) => void;
   onFill: (days: number) => void; onApprove: () => void; onPaid: () => void;
 }) {
   const [fill, setFill] = useState("");
@@ -503,10 +531,18 @@ function NextStep({ s, batch, monthYm, isBoss, somePaid, unsaved, fillCount, onF
   if (s.next === "fix") return (
     <div className="sl-next">
       <div>
-        <strong>{s.noBank.length + s.zero.length} to fix before the bank file</strong>
+        <strong>{people(s.fix.length)} to fix before the bank file</strong>
         <ul className="sl-fix">
-          {s.noBank.map((r) => <li key={r.id}>{r.employeeName}: bank account or IFSC is missing. <a href={`/salary?${new URLSearchParams({ unit: orgOf(r), desig: jobOf(r) })}`}>Add it on the Employees page</a></li>)}
-          {s.zero.map((r) => <li key={r.id}>{r.employeeName}: nothing to pay. Press Edit to correct it, or remove them from this batch.</li>)}
+          {s.fix.map((r) => {
+            const lack = lackText(lacking(r));
+            return (
+              <li key={r.id}>
+                <span><b>{r.employeeName}</b>{r.fatherName && <small>{r.fatherName}</small>}</span>
+                <span>{lack || "Nothing to pay this month"}</span>
+                <button type="button" style={{ ...btnGhost, padding: "6px 13px", background: "var(--surface)" }} aria-label={`${lack ? "Add details" : "Check pay"} for ${r.employeeName}`} onClick={() => (lack ? onPerson : onPay)(r.id)}>{lack ? "Add details" : "Check pay"}</button>
+              </li>
+            );
+          })}
         </ul>
       </div>
     </div>
@@ -574,8 +610,8 @@ function BankFile({ month, batchId, wait }: { month: string; batchId: string; wa
   );
 }
 
-function PayRow({ r, locked, twin, mark, monthYm, onDays, onEdit }: {
-  r: Live; locked: boolean; twin?: string; mark: boolean; monthYm: string; onDays: (days: number | null) => void; onEdit: () => void;
+function PayRow({ r, locked, twin, lack, mark, monthYm, onDays, onEdit, onPerson }: {
+  r: Live; locked: boolean; twin?: string; lack: string; mark: boolean; monthYm: string; onDays: (days: number | null) => void; onEdit: () => void; onPerson: () => void;
 }) {
   const daily = r.salaryType === "variable";
   const other = [
@@ -584,11 +620,11 @@ function PayRow({ r, locked, twin, mark, monthYm, onDays, onEdit }: {
   ].filter(Boolean);
   const error = typeof r.saving === "object" ? r.saving.error : "";
   return (
-    <tr>
+    <tr data-row={r.id}>
       <td>
         <b className="sl-name">{r.employeeName}</b>
         {r.fatherName && <small>{r.fatherName}</small>}
-        {!r.hasBank && r.status === "draft" && <small className="sl-bad">No bank account</small>}
+        {lack && !locked && <small className="sl-bad">{lack}. <button type="button" className="sl-retry" onClick={onPerson}>Add</button></small>}
         {twin && <small className="sl-bad">Same bank account as {twin}. Entered twice?</small>}
       </td>
       <td className="r">{daily ? inr(r.dailySalary || r.monthlySalary) : inr(r.monthlySalary)}<small>{daily && r.dailySalary ? "per day" : "per month"}</small></td>
@@ -650,9 +686,9 @@ function DaysInput({ name, value, max, onSave }: { name: string; value: number |
 
 /* ── Overtime, advance and the rest, for one person ────────────────── */
 
-function EditSheet({ r, monthYm, locked, isBoss, onClose, onSave, onRemove, onUnpay }: {
+function EditSheet({ r, monthYm, locked, isBoss, onClose, onPerson, onSave, onRemove, onUnpay }: {
   r: SalaryPaymentRow; monthYm: string; locked: boolean; isBoss: boolean;
-  onClose: () => void; onSave: (fields: Record<string, string>) => void; onRemove: () => void; onUnpay: () => void;
+  onClose: () => void; onPerson: () => void; onSave: (fields: Record<string, string>) => void; onRemove: () => void; onUnpay: () => void;
 }) {
   const start = (n: number | null) => (n ? String(n) : "");
   const [f, setF] = useState({
@@ -662,6 +698,7 @@ function EditSheet({ r, monthYm, locked, isBoss, onClose, onSave, onRemove, onUn
     advance: start(r.advance), other_deduction: start(r.otherDeduction), addition: start(r.addition),
     remarks: r.remarks ?? "", note: r.note ?? "",
   });
+  const [asOpened] = useState(f);
   const [sure, setSure] = useState(false);
   const n = (v: string) => Number(v.replace(/,/g, "")) || 0;
   const daily = r.salaryType === "variable";
@@ -688,10 +725,13 @@ function EditSheet({ r, monthYm, locked, isBoss, onClose, onSave, onRemove, onUn
         className="sl-sheet" style={{ width: "min(520px, 100%)" }} onMouseDown={(e) => e.stopPropagation()}
         onSubmit={(e) => { e.preventDefault(); if (!locked && !daysBad) onSave({ ...f, ot_amount: String(otAmount) }); }}
       >
-        <header>
-          <h2>{r.employeeName}</h2>
-          <p>{[r.fatherName, r.designation, daily ? (r.dailySalary ? `${inr(r.dailySalary)} per day` : `${inr(r.monthlySalary)} per month, by days`) : `${inr(r.monthlySalary)} fixed`].filter(Boolean).join(" · ")}</p>
-        </header>
+        <Who
+          doing={`Pay for ${monthLabel(monthYm)}`} name={r.employeeName} father={r.fatherName}
+          facts={[r.organization, r.designation, daily ? (r.dailySalary ? `${inr(r.dailySalary)} per day` : `${inr(r.monthlySalary)} per month, by days`) : `${inr(r.monthlySalary)} fixed`]}
+        >
+          {/* Gone once something is typed here: opening the other box would drop it. */}
+          {!locked && f === asOpened && <button type="button" onClick={onPerson}>Change salary or bank details</button>}
+        </Who>
         <div className="sl-sheet-body">
           <div className="sl-form">
             {field("attendance_days", daily ? "Days worked" : "Days worked (does not change fixed salary)", true)}

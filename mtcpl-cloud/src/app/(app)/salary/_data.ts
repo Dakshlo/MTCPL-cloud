@@ -57,7 +57,7 @@ export function orgOptions(employees: SalaryEmployee[]): string[] {
   return [...new Set(employees.map((e) => (e.organization ?? "").trim()).filter(Boolean))].sort(compareUnits);
 }
 export function desigOptions(employees: SalaryEmployee[]): string[] {
-  return [...new Set(employees.map((e) => (e.designation ?? "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  return [...new Set(["Worker", ...employees.map((e) => (e.designation ?? "").trim()).filter(Boolean)])].sort((a, b) => a.localeCompare(b));
 }
 
 /** Everything the Pay salary page needs for a month. The three reads do not

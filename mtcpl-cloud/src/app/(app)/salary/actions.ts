@@ -202,7 +202,47 @@ export async function upsertSalaryEmployeeAction(formData: FormData): Promise<vo
     void logAudit(profile.id, "salary_employee_added", "salary_employee", savedId || name, { name, added: true });
   }
   revalidatePath("/salary");
+  const payRow = txt(formData, "pay_row");
+  if (id && payRow && !(await refigurePay(admin, profile.id, payRow, id))) {
+    go("Employee saved, but their pay in this batch was not worked out again. Press Edit on their row and save it.");
+  }
   go(id ? "Employee updated" : "Employee added");
+}
+
+/**
+ * One draft row's pay, worked out again from the employee as they are now.
+ *
+ * A row keeps the amounts from the day it was made, so a salary added
+ * later left it at 0. Only for the row whose batch the person was opened
+ * from: a rise entered in January must not reach into a December batch
+ * nobody has closed yet, which is why the Employees page never asks.
+ */
+async function refigurePay(admin: ReturnType<typeof createAdminSupabaseClient>, by: string, rowId: string, employeeId: string): Promise<boolean> {
+  const { data } = await admin.from("salary_payments")
+    .select("id, batch_id, month, status, attendance_days, net, ot_amount, advance, other_deduction, addition, salary_employees(*)")
+    .eq("id", rowId).eq("employee_id", employeeId).maybeSingle();
+  const r = data as unknown as (PayBasis & { batch_id: string | null; status: string; attendance_days: number | null; net: number }) | null;
+  if (!r) return false;
+  // Paid, or already in a bank file: those amounts are what was sent.
+  if (r.status !== "draft" || (await rowBatchLocked(admin, r.batch_id))) return true;
+  const f = rowPay(r, r.attendance_days);
+  const { data: done, error } = await admin.from("salary_payments")
+    .update({ gross: f.gross, pf_amount: f.pfAmount, esi_amount: f.esiAmount, tds_amount: f.tdsAmount, net: f.net } as never)
+    .eq("id", rowId).eq("status", "draft").select("id");
+  if (error || (done ?? []).length !== 1) return false;
+  if (f.net !== Number(r.net)) void logAudit(by, "salary_payment_updated", "salary_payment", rowId, { gross: f.gross, pf: f.pfAmount, net: f.net, was: Number(r.net) });
+  return true;
+}
+
+type PayBasis = { month: string; ot_amount: unknown; advance: unknown; other_deduction: unknown; addition: unknown; salary_employees: Record<string, unknown> | null };
+/** A stored row's pay for these days, keeping its overtime, advance and the rest. */
+function rowPay(r: PayBasis, days: number | null) {
+  const n = (v: unknown) => Number(v) || 0;
+  return payFigures(
+    mapEmployee(r.salary_employees ?? {}), days == null ? null : Number(days),
+    { otAmount: n(r.ot_amount), advance: n(r.advance), otherDeduction: n(r.other_deduction), addition: n(r.addition) },
+    String(r.month),
+  );
 }
 
 /** Active ⇄ inactive (inactive employees are skipped by Prepare month). */
@@ -419,20 +459,15 @@ export async function saveDaysAction(
   ]);
   if (locked) return { ok: false, error: "The bank file is already downloaded, so days are locked." };
   if (rowsRes.error) return { ok: false, error: rowsRes.error.message };
-  const rows = (rowsRes.data ?? []) as unknown as Array<Record<string, unknown> & { salary_employees: Record<string, unknown> | null }>;
+  const rows = (rowsRes.data ?? []) as unknown as Array<PayBasis & { id: string }>;
   if (rows.length < want.size) return { ok: false, error: "Someone was paid or removed meanwhile. Reload the page." };
 
-  const n = (v: unknown) => Number(v) || 0;
   const out: SavedDays[] = [];
   for (let i = 0; i < rows.length; i += 20) {
     const done = await Promise.all(rows.slice(i, i + 20).map(async (r) => {
       const id = String(r.id);
       const days = want.get(id) ?? null;
-      const f = payFigures(
-        mapEmployee(r.salary_employees ?? {}), days,
-        { otAmount: n(r.ot_amount), advance: n(r.advance), otherDeduction: n(r.other_deduction), addition: n(r.addition) },
-        String(r.month),
-      );
+      const f = rowPay(r, days);
       const { data, error } = await admin.from("salary_payments")
         .update({ attendance_days: days, gross: f.gross, pf_amount: f.pfAmount, esi_amount: f.esiAmount, tds_amount: f.tdsAmount, net: f.net } as never)
         .eq("id", id).eq("status", "draft").select("id");

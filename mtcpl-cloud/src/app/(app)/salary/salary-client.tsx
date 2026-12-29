@@ -8,23 +8,18 @@
  *   /salary/pay      → <PayView>         (a month, then one batch — pay-view.tsx)
  *   /salary/records  → <RecordsView>     (Salary paid · PF · ESI, 3 sections)
  *
- * Forms post to the server actions (redirect + ?toast=); the MTCPL spinner
- * shows while in flight. Shared sub-components + helpers live here too.
+ * The employee form is employee-sheet.tsx, used by the first two. Shared sub-components + helpers live here too.
  */
 
 import { useEffect, useMemo, useState, useTransition } from "react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
-import { useFormStatus } from "react-dom";
 import { FinanceLoadingOverlay } from "@/components/finance-loading-overlay";
-import { Combobox } from "@/app/(app)/invoicing/_ui/combobox";
-import { PF_WAGE_CEILING } from "@/lib/salary-permissions";
 import { designationColor } from "@/lib/salary-designation-color";
 import { compareUnits } from "@/lib/salary-units";
 import { KpiCard, KpiRow, segStyle, NO_DESIG, NO_ORG } from "./_ui/salary-ui";
 import type { SalaryEmployee, SalaryPaymentRow, SalaryBatch, PaidRow, PendingBatch } from "./salary-types";
 import { Confirm, SalaryStyles } from "./_ui/salary-parts";
-import { upsertSalaryEmployeeAction, dropSalaryBatchAction, approveSalaryBatchAction } from "./actions";
+import { dropSalaryBatchAction, approveSalaryBatchAction } from "./actions";
 
 export type { SalaryEmployee, SalaryPaymentRow, SalaryBatch, PaidRow };
 
@@ -51,33 +46,9 @@ export const dayShort = (iso: string | null) => {
 };
 
 const inp: React.CSSProperties = { padding: "9px 11px", fontSize: 13, border: "1px solid var(--border)", borderRadius: 9, background: "var(--bg)", color: "var(--text)", width: "100%" };
-const lbl: React.CSSProperties = { fontSize: 10.5, fontWeight: 800, textTransform: "uppercase", letterSpacing: "0.05em", color: "var(--muted)", display: "block", marginBottom: 4 };
 export const btnPrimary: React.CSSProperties = { fontSize: 13, fontWeight: 800, padding: "10px 18px", borderRadius: 10, border: "none", color: "#fff", background: "var(--gold-dark)", cursor: "pointer", whiteSpace: "nowrap" };
 export const btnGhost: React.CSSProperties = { fontSize: 12.5, fontWeight: 700, padding: "9px 14px", borderRadius: 9, border: "1px solid var(--border)", background: "var(--bg)", color: "var(--text)", cursor: "pointer", whiteSpace: "nowrap" };
 export const searchInp: React.CSSProperties = { ...inp, flex: "1 1 240px", maxWidth: 380 };
-
-function FormPending({ label }: { label: string }) {
-  const { pending } = useFormStatus();
-  return <FinanceLoadingOverlay show={pending} label={label} />;
-}
-
-/** Hidden fields every form carries so the action redirects back to the SAME
- *  page + working month. */
-function ReturnCtx({ monthYm, page }: { monthYm: string; page: "employees" | "pay" }) {
-  const at = useSearchParams();
-  return (
-    <>
-      {page === "employees" && (
-        <>
-          <input type="hidden" name="return_unit" value={at.get("unit") ?? ""} />
-          <input type="hidden" name="return_desig" value={at.get("desig") ?? ""} />
-        </>
-      )}
-      <input type="hidden" name="return_month" value={monthYm} />
-      <input type="hidden" name="return_page" value={page} />
-    </>
-  );
-}
 
 /** Page hero — title + optional right slot, and a green toast when present. */
 export function Hero({ icon, title, subtitle, right, toast }: { icon: string; title: string; subtitle: string; right?: React.ReactNode; toast?: string }) {
@@ -504,168 +475,6 @@ function RecordSection({ kind, employees, paidRows }: { kind: "paid" | "pf" | "e
           })}
         </div>
       )}
-    </div>
-  );
-}
-
-/* ═══════════════════ MODALS ═══════════════════ */
-
-function FormSection({ title, tone, children }: { title: string; tone?: string; children: React.ReactNode }) {
-  return (
-    <div style={{ border: `1px solid ${tone ?? "var(--border)"}`, borderRadius: 12, padding: "14px 16px", background: "var(--surface)" }}>
-      <div style={{ fontSize: 11.5, fontWeight: 800, textTransform: "uppercase", letterSpacing: "0.06em", color: "var(--gold-dark)", marginBottom: 10 }}>{title}</div>
-      {children}
-    </div>
-  );
-}
-
-/** Big, prominent on/off switch — for the three toggles (fixed, PF, ESI). */
-function BigToggle({ on, onChange, onLabel, offLabel, accent }: { on: boolean; onChange: (v: boolean) => void; onLabel: string; offLabel: string; accent: string }) {
-  return (
-    <button type="button" onClick={() => onChange(!on)} style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", padding: "11px 14px", borderRadius: 10, cursor: "pointer", border: `2px solid ${on ? accent : "var(--border)"}`, background: on ? `${accent}14` : "var(--bg)", color: "var(--text)", textAlign: "left" }}>
-      <span aria-hidden style={{ position: "relative", width: 40, height: 22, borderRadius: 999, background: on ? accent : "var(--border)", flexShrink: 0, transition: "background .15s" }}>
-        <span style={{ position: "absolute", top: 2, left: on ? 20 : 2, width: 18, height: 18, borderRadius: "50%", background: "#fff", transition: "left .15s", boxShadow: "0 1px 3px rgba(0,0,0,0.4)" }} />
-      </span>
-      <span style={{ fontSize: 13.5, fontWeight: 800, color: on ? accent : "var(--muted)" }}>{on ? onLabel : offLabel}</span>
-    </button>
-  );
-}
-
-export function EmployeeModal({ emp, startUnit = "", startDesig = "", organizations, designations, onClose }: {
-  emp: SalaryEmployee | null;
-  /** A new employee starts in the unit and job being looked at. */
-  startUnit?: string; startDesig?: string;
-  organizations: string[]; designations: string[]; onClose: () => void;
-}) {
-  const [pfOn, setPfOn] = useState(emp ? emp.pfEnabled : true);
-  const [esiOn, setEsiOn] = useState(emp ? emp.esiEnabled : false);
-  const [tdsOn, setTdsOn] = useState(emp ? emp.tdsEnabled : false);
-  const [organization, setOrganization] = useState(emp ? emp.organization ?? "" : startUnit);
-  const [designation, setDesignation] = useState(emp ? emp.designation ?? "" : startDesig);
-  // Salary type is NOT pre-selected for a new employee — the salary field stays
-  // disabled until Fixed or By-attendance is chosen (Daksh).
-  const [salaryType, setSalaryType] = useState<"fixed" | "variable" | null>(emp?.salaryType ?? null);
-  const initialAmount = emp ? String((emp.salaryType === "variable" ? emp.dailySalary : emp.monthlySalary) ?? "") : "";
-  const [salaryAmount, setSalaryAmount] = useState(initialAmount);
-  const chooseType = (t: "fixed" | "variable") => {
-    setSalaryType(t);
-    // Restore the stored figure if switching back to the employee's own type,
-    // else clear (a monthly figure isn't a daily rate and vice-versa).
-    setSalaryAmount(emp && emp.salaryType === t ? String((t === "variable" ? emp.dailySalary : emp.monthlySalary) ?? "") : "");
-  };
-  const canSave = !!salaryType && salaryAmount.trim() !== "";
-  const green = "#15803d", gold = "var(--gold-dark)";
-
-  return (
-    <div onMouseDown={onClose} style={{ position: "fixed", inset: 0, zIndex: 4000, background: "rgba(15,23,42,0.55)", display: "grid", placeItems: "center", padding: 16, overflowY: "auto" }}>
-      <div onMouseDown={(e) => e.stopPropagation()} style={{ width: "min(940px, 100%)", background: "var(--bg, #fff)", borderRadius: 16, padding: "22px 26px", boxShadow: "0 26px 60px rgba(0,0,0,0.35)", maxHeight: "94vh", overflowY: "auto" }}>
-        <div style={{ fontSize: 19, fontWeight: 900, marginBottom: 4 }}>{emp ? `✎ ${emp.name}` : "＋ Add employee"}</div>
-        <div style={{ fontSize: 12, color: "var(--muted)", marginBottom: 16 }}>Fill what you have — a bank account + IFSC is needed before the HDFC sheet can include them.</div>
-        <form action={upsertSalaryEmployeeAction} autoComplete="off" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-          {emp && <input type="hidden" name="id" value={emp.id} />}
-          <ReturnCtx monthYm="" page="employees" />
-          <FormPending label={emp ? "Saving employee…" : "Adding employee…"} />
-          {/* The PF/ESI/TDS switches are buttons — carry their state to the server. */}
-          <input type="hidden" name="pf_enabled" value={pfOn ? "1" : "0"} />
-          <input type="hidden" name="esi_enabled" value={esiOn ? "1" : "0"} />
-          <input type="hidden" name="tds_enabled" value={tdsOn ? "1" : "0"} />
-
-          <FormSection title="🪪 Basic details">
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: 12 }}>
-              <label><span style={lbl}>Name *</span><input name="name" required defaultValue={emp?.name ?? ""} style={inp} /></label>
-              <label><span style={lbl}>Father / husband name</span><input name="father_name" defaultValue={emp?.fatherName ?? ""} style={inp} /></label>
-              <label><span style={lbl}>Phone</span><input name="phone" defaultValue={emp?.phone ?? ""} style={inp} /></label>
-              <label><span style={lbl}>Organization / site</span><Combobox value={organization} onChange={setOrganization} options={organizations} name="organization" placeholder="e.g. Main Office…" inputStyle={inp} /></label>
-              <label><span style={lbl}>Designation</span><Combobox value={designation} onChange={setDesignation} options={designations} name="designation" placeholder="Pick or type…" inputStyle={inp} /></label>
-              <label><span style={lbl}>Aadhaar no.</span><input name="aadhaar" inputMode="numeric" maxLength={12} defaultValue={emp?.aadhaar ?? ""} placeholder="12 digits" style={{ ...inp, fontFamily: "ui-monospace, monospace" }} /></label>
-              <label><span style={lbl}>Joined on</span><input type="date" name="joined_on" defaultValue={emp?.joinedOn ?? ""} style={inp} /></label>
-            </div>
-          </FormSection>
-
-          <FormSection title="💰 Salary" tone={salaryType ? undefined : "rgba(180,83,9,0.5)"}>
-            <input type="hidden" name="salary_type" value={salaryType ?? "fixed"} />
-            <div style={{ marginBottom: 10 }}>
-              <span style={lbl}>How is this employee paid? *</span>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-                <button type="button" onClick={() => chooseType("fixed")} style={{ padding: "12px", borderRadius: 10, cursor: "pointer", textAlign: "left", border: `2px solid ${salaryType === "fixed" ? gold : "var(--border)"}`, background: salaryType === "fixed" ? "rgba(201,161,74,0.12)" : "var(--bg)", color: "var(--text)" }}>
-                  <div style={{ fontSize: 13.5, fontWeight: 900, color: salaryType === "fixed" ? gold : "var(--text)" }}>{salaryType === "fixed" ? "● " : "○ "}Fixed salary</div>
-                  <div style={{ fontSize: 10.5, color: "var(--muted)", marginTop: 2 }}>Full monthly amount, whatever the attendance</div>
-                </button>
-                <button type="button" onClick={() => chooseType("variable")} style={{ padding: "12px", borderRadius: 10, cursor: "pointer", textAlign: "left", border: `2px solid ${salaryType === "variable" ? "#b45309" : "var(--border)"}`, background: salaryType === "variable" ? "rgba(217,119,6,0.1)" : "var(--bg)", color: "var(--text)" }}>
-                  <div style={{ fontSize: 13.5, fontWeight: 900, color: salaryType === "variable" ? "#b45309" : "var(--text)" }}>{salaryType === "variable" ? "● " : "○ "}⏱ By attendance</div>
-                  <div style={{ fontSize: 10.5, color: "var(--muted)", marginTop: 2 }}>Daily rate × days present</div>
-                </button>
-              </div>
-            </div>
-            <label>
-              <span style={lbl}>{salaryType === "variable" ? "Daily salary (₹) *" : salaryType === "fixed" ? "Monthly salary (₹) *" : "Salary — choose a type above first"}</span>
-              <input
-                name={salaryType === "variable" ? "daily_salary" : "monthly_salary"}
-                inputMode="decimal"
-                value={salaryAmount}
-                onChange={(e) => setSalaryAmount(e.target.value)}
-                disabled={!salaryType}
-                placeholder={salaryType ? (salaryType === "variable" ? "e.g. 600 per day" : "e.g. 20000 per month") : "Pick Fixed or By attendance ↑"}
-                style={{ ...inp, background: salaryType ? "var(--bg)" : "var(--surface)", opacity: salaryType ? 1 : 0.6, cursor: salaryType ? "text" : "not-allowed" }}
-              />
-            </label>
-            <label style={{ display: "block", marginTop: 12 }}>
-              <span style={lbl}>Min. rate of wages (₹ / month)</span>
-              <input name="min_wage_rate" inputMode="decimal" defaultValue={emp?.minWageRate != null ? String(emp.minWageRate) : ""} placeholder="statutory minimum — for the register" style={inp} />
-              <span style={{ fontSize: 10.5, color: "var(--muted)" }}>Reference only — prints in the register&apos;s &ldquo;Min. Rate of Wages (A)&rdquo; column. Does not change pay.</span>
-            </label>
-          </FormSection>
-
-          <FormSection title="🏦 Bank — for the HDFC sheet">
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: 12 }}>
-              <label><span style={lbl}>Bank name</span><input name="bank_name" defaultValue={emp?.bankName ?? ""} style={inp} /></label>
-              <label><span style={lbl}>Account number</span><input name="account_number" defaultValue={emp?.accountNumber ?? ""} style={{ ...inp, fontFamily: "ui-monospace, monospace" }} /></label>
-              <label><span style={lbl}>IFSC</span><input name="ifsc" defaultValue={emp?.ifsc ?? ""} style={{ ...inp, textTransform: "uppercase", fontFamily: "ui-monospace, monospace" }} /></label>
-              <label style={{ gridColumn: "1 / -1" }}>
-                <span style={lbl}>Beneficiary name (bank sheet)</span>
-                <input name="beneficiary_name" defaultValue={emp?.beneficiaryName ?? ""} placeholder="Auto from name if left blank" style={{ ...inp, textTransform: "uppercase" }} />
-                <span style={{ fontSize: 10.5, color: "var(--muted)" }}>Max 20 chars, A–Z 0–9 space period — must match the bank&apos;s beneficiary registration.</span>
-              </label>
-            </div>
-          </FormSection>
-
-          <FormSection title="🏛 PF · 🏥 ESI · 🧾 TDS">
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(230px, 1fr))", gap: 14 }}>
-              <div>
-                <BigToggle on={pfOn} onChange={setPfOn} onLabel="PF applicable ✓" offLabel="PF not applicable" accent={green} />
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginTop: 10, opacity: pfOn ? 1 : 0.5 }}>
-                  <label><span style={lbl}>UAN / PF number</span><input name="uan" defaultValue={emp?.uan ?? ""} disabled={!pfOn} style={{ ...inp, fontFamily: "ui-monospace, monospace" }} /></label>
-                  <label><span style={lbl}>PF %</span><input name="pf_percent" inputMode="decimal" defaultValue={String(emp?.pfPercent ?? 12)} disabled={!pfOn} style={inp} /></label>
-                </div>
-                <div style={{ fontSize: 10, color: "var(--muted)", marginTop: 5 }}>PF = pf% of min(earned, {inr(PF_WAGE_CEILING)}).</div>
-              </div>
-              <div>
-                <BigToggle on={esiOn} onChange={setEsiOn} onLabel="ESI applicable ✓" offLabel="ESI not applicable" accent="#7c3aed" />
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginTop: 10, opacity: esiOn ? 1 : 0.5 }}>
-                  <label><span style={lbl}>ESI number</span><input name="esi_number" defaultValue={emp?.esiNumber ?? ""} disabled={!esiOn} style={{ ...inp, fontFamily: "ui-monospace, monospace" }} /></label>
-                  <label><span style={lbl}>ESI %</span><input name="esi_percent" inputMode="decimal" defaultValue={String(emp?.esiPercent ?? 0.75)} disabled={!esiOn} style={inp} /></label>
-                </div>
-                <div style={{ fontSize: 10, color: "var(--muted)", marginTop: 5 }}>ESI = esi% of earned salary (default 0.75%).</div>
-              </div>
-              <div>
-                <BigToggle on={tdsOn} onChange={setTdsOn} onLabel="TDS applicable ✓" offLabel="TDS not applicable" accent="#0891b2" />
-                <div style={{ display: "grid", gridTemplateColumns: "1fr", gap: 10, marginTop: 10, opacity: tdsOn ? 1 : 0.5 }}>
-                  <label><span style={lbl}>TDS %</span><input name="tds_percent" inputMode="decimal" defaultValue={String(emp?.tdsPercent ?? 10)} disabled={!tdsOn} style={inp} /></label>
-                </div>
-                <div style={{ fontSize: 10, color: "var(--muted)", marginTop: 5 }}>TDS = tds% of earned salary (default OFF).</div>
-              </div>
-            </div>
-          </FormSection>
-
-          <label style={{ display: "block" }}><span style={lbl}>Notes</span><input name="notes" defaultValue={emp?.notes ?? ""} style={inp} /></label>
-
-          <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, alignItems: "center" }}>
-            {!canSave && <span style={{ fontSize: 11.5, color: "#b45309", fontWeight: 700, marginRight: "auto" }}>Choose Fixed / By-attendance and enter the salary to save.</span>}
-            <button type="button" onClick={onClose} style={btnGhost}>Cancel</button>
-            <button type="submit" disabled={!canSave} style={{ ...btnPrimary, opacity: canSave ? 1 : 0.5, cursor: canSave ? "pointer" : "not-allowed" }}>{emp ? "✓ Save employee" : "＋ Add employee"}</button>
-          </div>
-        </form>
-      </div>
     </div>
   );
 }

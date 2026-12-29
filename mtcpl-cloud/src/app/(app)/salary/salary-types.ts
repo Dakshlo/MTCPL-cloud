@@ -13,6 +13,16 @@ export type SalaryEmployee = {
   joinedOn: string | null; isActive: boolean; notes: string | null;
 };
 
+/** What stops a person going into the bank file. */
+export type Missing = "account" | "ifsc" | "salary";
+export function missingOf(e: SalaryEmployee): Missing[] {
+  const out: Missing[] = [];
+  if (!(e.salaryType === "variable" ? e.dailySalary || e.monthlySalary : e.monthlySalary)) out.push("salary");
+  if (!e.accountNumber) out.push("account");
+  if (!e.ifsc) out.push("ifsc");
+  return out;
+}
+
 export type SalaryPaymentRow = {
   id: string; employeeId: string; employeeName: string; fatherName: string | null; organization: string | null; designation: string | null; salaryType: "fixed" | "variable"; hasBank: boolean;
   /** To notice one person entered twice, who would otherwise be paid twice. */

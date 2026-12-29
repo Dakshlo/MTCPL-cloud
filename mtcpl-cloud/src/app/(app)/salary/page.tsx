@@ -26,7 +26,7 @@ export default async function EmployeesPage({ searchParams }: { searchParams: Pr
       <EmployeesView
         employees={employees}
         organizations={orgOptions(employees)}
-        designations={[...new Set(["Worker", ...desigOptions(employees)])].sort((a, b) => a.localeCompare(b))}
+        designations={desigOptions(employees)}
         isBoss={profile.role === "owner" || profile.role === "developer"}
         toast={sp.toast}
       />
