@@ -19,7 +19,7 @@
  * page back to the current month (review finding — double-prepare hazard).
  */
 
-import { redirect } from "next/navigation";
+import { redirect, RedirectType } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import ExcelJS from "exceljs";
 import { requireAuth } from "@/lib/auth";
@@ -84,8 +84,17 @@ function goBack(fd: FormData, fallbackPage: "employees" | "pay", toast: string):
   const base = page === "pay" ? "/salary/pay" : "/salary";
   const q = new URLSearchParams();
   if (page === "pay" && /^\d{4}-\d{2}$/.test(ym)) q.set("month", ym);
+  // Saving a man in Unit 2 must land back in Unit 2, on the same job.
+  if (page === "employees") {
+    for (const k of ["unit", "desig"] as const) {
+      const v = txt(fd, `return_${k}`).slice(0, 120);
+      if (v) q.set(k, v);
+    }
+  }
   q.set("toast", toast);
-  redirect(`${base}?${q.toString()}`);
+  // replace on the employees page: it returns to where the person already
+  // is, and a pushed copy made Back do nothing once per save.
+  redirect(`${base}?${q.toString()}`, page === "employees" ? RedirectType.replace : RedirectType.push);
 }
 
 async function guard() {

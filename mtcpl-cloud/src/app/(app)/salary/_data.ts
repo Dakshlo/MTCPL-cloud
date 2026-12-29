@@ -2,6 +2,7 @@
 // Pay salary · Records). Shared so the three pages stay thin. Reads ONLY
 // salary_employees / salary_payments / salary_batches.
 
+import { compareUnits } from "@/lib/salary-units";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import type { SalaryEmployee, SalaryPaymentRow, SalaryBatch, PaidRow, PendingBatch } from "./salary-types";
 
@@ -53,7 +54,7 @@ export async function loadEmployees(admin: Admin): Promise<{ employees: SalaryEm
 }
 
 export function orgOptions(employees: SalaryEmployee[]): string[] {
-  return [...new Set(employees.map((e) => (e.organization ?? "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  return [...new Set(employees.map((e) => (e.organization ?? "").trim()).filter(Boolean))].sort(compareUnits);
 }
 export function desigOptions(employees: SalaryEmployee[]): string[] {
   return [...new Set(employees.map((e) => (e.designation ?? "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
@@ -211,7 +212,7 @@ export async function loadWageRegister(
   });
   if (wantOrgs) raw = raw.filter((r) => wantOrgs.has(r.org || REG_NO_ORG));
   if (wantDesigs) raw = raw.filter((r) => wantDesigs.has(r.desig || REG_NO_DESIG));
-  raw.sort((a, b) => (a.org || "~").localeCompare(b.org || "~") || (a.desig || "~").localeCompare(b.desig || "~") || a.name.localeCompare(b.name));
+  raw.sort((a, b) => compareUnits(a.org, b.org) || (a.desig || "~").localeCompare(b.desig || "~") || a.name.localeCompare(b.name));
 
   const totals = { basic: 0, allow: 0, gross: 0, esi: 0, pf: 0, tds: 0, ded: 0, net: 0 };
   const rows: WageRegRow[] = raw.map((r, i) => {

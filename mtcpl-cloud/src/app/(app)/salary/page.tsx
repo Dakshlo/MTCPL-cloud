@@ -8,7 +8,7 @@ import { requireAuth } from "@/lib/auth";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { canUseSalary } from "@/lib/salary-permissions";
 import { loadEmployees, orgOptions, desigOptions } from "./_data";
-import { EmployeesView } from "./salary-client";
+import { EmployeesView } from "./employees-view";
 import { MigrationBanner } from "./_migration-banner";
 
 export const dynamic = "force-dynamic";

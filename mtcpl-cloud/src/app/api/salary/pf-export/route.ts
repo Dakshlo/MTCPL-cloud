@@ -14,6 +14,7 @@
  * salary_payments + salary_employees.
  */
 
+import { compareUnits } from "@/lib/salary-units";
 import { NextRequest, NextResponse } from "next/server";
 import ExcelJS from "exceljs";
 
@@ -89,7 +90,7 @@ export async function GET(req: NextRequest) {
       };
     }).sort((a, b) =>
       (a.organization === NO_ORG ? 1 : 0) - (b.organization === NO_ORG ? 1 : 0) ||
-      a.organization.localeCompare(b.organization) ||
+      compareUnits(a.organization, b.organization) ||
       (a.designation === NO_DESIG ? 1 : 0) - (b.designation === NO_DESIG ? 1 : 0) ||
       a.designation.localeCompare(b.designation) ||
       a.name.localeCompare(b.name),
@@ -244,7 +245,7 @@ export async function GET(req: NextRequest) {
         c.alignment = { horizontal: col === 1 ? "left" : "right", vertical: "middle" };
         c.border = thin;
       });
-      for (const [key, v] of [...by.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      for (const [key, v] of [...by.entries()].sort((a, b) => compareUnits(a[0], b[0]))) {
         const kc = designationColor(key);
         const rr = ws.addRow([key, v.count, n2(v.net)]);
         rr.eachCell((c, col) => {
