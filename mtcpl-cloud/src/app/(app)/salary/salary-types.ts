@@ -14,7 +14,9 @@ export type SalaryEmployee = {
 };
 
 export type SalaryPaymentRow = {
-  id: string; employeeId: string; employeeName: string; organization: string | null; designation: string | null; salaryType: "fixed" | "variable"; hasBank: boolean;
+  id: string; employeeId: string; employeeName: string; fatherName: string | null; organization: string | null; designation: string | null; salaryType: "fixed" | "variable"; hasBank: boolean;
+  /** To notice one person entered twice, who would otherwise be paid twice. */
+  accountNumber: string | null;
   /** Employee salary + PF/ESI settings — for the RowModal's live preview. */
   monthlySalary: number; dailySalary: number | null; pfEnabled: boolean; pfPercent: number; esiEnabled: boolean; esiPercent: number; tdsEnabled: boolean; tdsPercent: number;
   batchId: string | null;
@@ -34,7 +36,12 @@ export type SalaryBatch = {
 export type PendingBatch = {
   id: string; label: string; month: string; createdAt: string;
   employees: number; net: number;
+  /** Daily-pay people whose days are not entered yet: their pay is still 0 in `net`. */
+  noDays: number;
 };
 
 /** One PAID row (any month) — feeds the Records page (Salary paid / PF / ESI). */
 export type PaidRow = { employeeId: string; month: string; net: number; pfAmount: number; esiAmount: number; paidAt: string | null };
+
+/** What saveDaysAction answers with, per person. */
+export type SavedDays = { id: string; days: number | null; gross: number; pfAmount: number; esiAmount: number; tdsAmount: number; net: number };

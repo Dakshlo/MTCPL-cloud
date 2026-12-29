@@ -97,3 +97,23 @@ export function earnedSalary(args: {
   const factor = Math.max(0, Math.min(1, args.attendanceDays / days));
   return Math.round(monthly * factor * 100) / 100;
 }
+
+/** Everything a month's row works out to, from the person's settings, the
+ *  days worked and the month's extras. The server saves these figures and
+ *  the screen shows them while typing, so both must come from here. */
+export function payFigures(
+  e: {
+    monthlySalary: number; dailySalary: number | null; salaryType: "fixed" | "variable";
+    pfEnabled: boolean; pfPercent: number; esiEnabled: boolean; esiPercent: number; tdsEnabled: boolean; tdsPercent: number;
+  },
+  attendanceDays: number | null,
+  x: { otAmount: number; advance: number; otherDeduction: number; addition: number },
+  monthKey: string,
+): { gross: number; pfAmount: number; esiAmount: number; tdsAmount: number; net: number } {
+  const gross = earnedSalary({ monthlySalary: e.monthlySalary, dailySalary: e.dailySalary, salaryType: e.salaryType, attendanceDays, monthKey });
+  const pfAmount = computePf(gross, e.pfPercent, e.pfEnabled);
+  const esiAmount = computeEsi(gross, e.esiPercent, e.esiEnabled);
+  const tdsAmount = computeTds(gross, e.tdsPercent, e.tdsEnabled);
+  const net = Math.round((gross - pfAmount - esiAmount - tdsAmount + x.otAmount - x.advance - x.otherDeduction + x.addition) * 100) / 100;
+  return { gross, pfAmount, esiAmount, tdsAmount, net };
+}

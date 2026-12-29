@@ -8,7 +8,7 @@ import type { SalaryEmployee, SalaryPaymentRow, SalaryBatch, PaidRow, PendingBat
 
 type Admin = ReturnType<typeof createAdminSupabaseClient>;
 
-function mapEmployee(e: Record<string, unknown>): SalaryEmployee {
+export function mapEmployee(e: Record<string, unknown>): SalaryEmployee {
   return {
     id: String(e.id),
     name: String(e.name ?? ""),
@@ -44,13 +44,13 @@ function mapEmployee(e: Record<string, unknown>): SalaryEmployee {
  *  with zero employees or a half-applied 193-but-not-194 DB. */
 export async function loadEmployees(admin: Admin): Promise<{ employees: SalaryEmployee[]; needsMigration: boolean; needs193: boolean }> {
   const { data, error } = await admin
-    .from("salary_employees").select("*").order("is_active", { ascending: false }).order("name");
+    .from("salary_employees").select("*").order("is_active", { ascending: false }).order("name").order("id");
   if (error) return { employees: [], needsMigration: true, needs193: false };
   const rows = (data ?? []) as Array<Record<string, unknown>>;
-  // Probe the mig-193 (esi_enabled) + 194 (daily_salary) + 196 (tds_enabled)
-  // columns — errors if ANY is missing, regardless of row count.
-  const { error: probeErr } = await admin.from("salary_employees").select("esi_enabled, daily_salary, tds_enabled").limit(1);
-  return { employees: rows.map(mapEmployee), needsMigration: false, needs193: !!probeErr };
+  // Migs 193 / 194 / 196: a column that is missing is a key that is missing.
+  // This used to be a second query, waited for on every page open.
+  const needs193 = rows.length > 0 && ["esi_enabled", "daily_salary", "tds_enabled"].some((k) => !(k in rows[0]));
+  return { employees: rows.map(mapEmployee), needsMigration: false, needs193 };
 }
 
 export function orgOptions(employees: SalaryEmployee[]): string[] {
@@ -60,16 +60,33 @@ export function desigOptions(employees: SalaryEmployee[]): string[] {
   return [...new Set(employees.map((e) => (e.designation ?? "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
 }
 
-export async function loadMonthRows(admin: Admin, monthKey: string, employees: SalaryEmployee[]): Promise<SalaryPaymentRow[]> {
+/** Everything the Pay salary page needs for a month. The three reads do not
+ *  depend on each other, so they are made together: one wait, not five. */
+export async function loadPayMonth(admin: Admin, monthKey: string) {
+  const [people, rows, batches] = await Promise.all([
+    loadEmployees(admin),
+    admin.from("salary_payments").select("*").eq("month", monthKey),
+    loadBatches(admin, monthKey),
+  ]);
+  return {
+    ...people,
+    monthRows: rows.error ? [] : monthRowsFrom((rows.data ?? []) as Array<Record<string, unknown>>, people.employees),
+    batches: batches.batches,
+    needs193: people.needs193 || batches.needs193,
+    needs198: batches.needs198,
+  };
+}
+
+function monthRowsFrom(data: Array<Record<string, unknown>>, employees: SalaryEmployee[]): SalaryPaymentRow[] {
   const empOf = new Map(employees.map((e) => [e.id, e] as const));
-  const { data, error } = await admin.from("salary_payments").select("*").eq("month", monthKey);
-  if (error) return [];
-  return ((data ?? []) as Array<Record<string, unknown>>).map((r) => {
+  return data.map((r) => {
     const emp = empOf.get(String(r.employee_id));
     return {
       id: String(r.id),
       employeeId: String(r.employee_id),
       employeeName: emp?.name ?? "—",
+      fatherName: emp?.fatherName ?? null,
+      accountNumber: emp?.accountNumber ?? null,
       organization: emp?.organization ?? null,
       designation: emp?.designation ?? null,
       salaryType: emp?.salaryType ?? "fixed",
@@ -99,18 +116,21 @@ export async function loadMonthRows(admin: Admin, monthKey: string, employees: S
       status: (r.status as "draft" | "paid") ?? "draft",
       paidAt: (r.paid_at as string | null) ?? null,
     };
-  }).sort((a, b) => a.employeeName.localeCompare(b.employeeName));
+    // The id settles two people with one name. Without it they came back in
+    // whatever order the database last wrote them, and swapped places on the
+    // screen while somebody was typing their days.
+  }).sort((a, b) => a.employeeName.localeCompare(b.employeeName) || a.id.localeCompare(b.id));
 }
 
 export async function loadBatches(admin: Admin, monthKey: string): Promise<{ batches: SalaryBatch[]; needs193: boolean; needs198: boolean }> {
   const { data, error } = await admin
     .from("salary_batches").select("*").eq("month", monthKey).order("created_at", { ascending: true });
   if (error) return { batches: [], needs193: true, needs198: true };
-  // Probe the mig-198 approval column — until it exists, approval gating is OFF
-  // so the CSV keeps working between deploy and running the migration.
-  const { error: probe198 } = await admin.from("salary_batches").select("approved_at").limit(1);
-  const needs198 = !!probe198;
-  const batches = ((data ?? []) as Array<Record<string, unknown>>).map((b) => ({
+  const raw = (data ?? []) as Array<Record<string, unknown>>;
+  // Mig 198's approval column. Without it approval is off and the bank file
+  // still works. Read off the row, not asked for in a second query.
+  const needs198 = raw.length > 0 && !("approved_at" in raw[0]);
+  const batches = raw.map((b) => ({
     id: String(b.id),
     label: String(b.label ?? "Batch"),
     status: (b.status as string) === "paid" ? ("paid" as const) : ("draft" as const),
@@ -132,15 +152,20 @@ export async function loadPendingApprovalBatches(admin: Admin): Promise<PendingB
   const batches = (data ?? []) as Array<Record<string, unknown>>;
   if (batches.length === 0) return [];
   const ids = batches.map((b) => String(b.id));
-  const { data: rows } = await admin.from("salary_payments").select("batch_id, net").in("batch_id", ids);
-  const agg = new Map<string, { employees: number; net: number }>();
-  for (const r of (rows ?? []) as Array<{ batch_id: string; net: number }>) {
-    const a = agg.get(r.batch_id) ?? { employees: 0, net: 0 };
-    a.employees += 1; a.net += Number(r.net) || 0; agg.set(r.batch_id, a);
+  const { data: rows } = await admin
+    .from("salary_payments").select("batch_id, net, attendance_days, salary_employees(salary_type)").in("batch_id", ids);
+  const agg = new Map<string, { employees: number; net: number; noDays: number }>();
+  type Emp = { salary_type: string | null };
+  for (const r of (rows ?? []) as unknown as Array<{ batch_id: string; net: number; attendance_days: number | null; salary_employees: Emp | Emp[] | null }>) {
+    const a = agg.get(r.batch_id) ?? { employees: 0, net: 0, noDays: 0 };
+    const e = Array.isArray(r.salary_employees) ? r.salary_employees[0] : r.salary_employees;
+    a.employees += 1; a.net += Number(r.net) || 0;
+    if (e?.salary_type === "variable" && r.attendance_days == null) a.noDays += 1;
+    agg.set(r.batch_id, a);
   }
   return batches.map((b) => {
-    const a = agg.get(String(b.id)) ?? { employees: 0, net: 0 };
-    return { id: String(b.id), label: String(b.label ?? "Batch"), month: String(b.month ?? "").slice(0, 7), createdAt: String(b.created_at ?? ""), employees: a.employees, net: a.net };
+    const a = agg.get(String(b.id)) ?? { employees: 0, net: 0, noDays: 0 };
+    return { id: String(b.id), label: String(b.label ?? "Batch"), month: String(b.month ?? "").slice(0, 7), createdAt: String(b.created_at ?? ""), employees: a.employees, net: a.net, noDays: a.noDays };
   });
 }
 
@@ -234,7 +259,7 @@ export async function loadPaidRows(admin: Admin): Promise<PaidRow[]> {
   const out: PaidRow[] = [];
   for (let off = 0; off < 100_000; off += 1000) {
     const { data, error } = await admin
-      .from("salary_payments").select("*").eq("status", "paid").order("month", { ascending: false }).range(off, off + 999);
+      .from("salary_payments").select("*").eq("status", "paid").order("month", { ascending: false }).order("id").range(off, off + 999);
     if (error) break;
     const chunk = ((data ?? []) as Array<Record<string, unknown>>).map((r) => ({
       employeeId: String(r.employee_id),

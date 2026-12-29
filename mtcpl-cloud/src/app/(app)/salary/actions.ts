@@ -24,8 +24,10 @@ import { revalidatePath } from "next/cache";
 import ExcelJS from "exceljs";
 import { requireAuth } from "@/lib/auth";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
-import { canUseSalary, computePf, computeEsi, computeTds, earnedSalary } from "@/lib/salary-permissions";
+import { canUseSalary, computePf, computeEsi, computeTds, earnedSalary, payFigures } from "@/lib/salary-permissions";
 import { logAudit } from "@/lib/audit";
+import { mapEmployee } from "./_data";
+import type { SavedDays } from "./salary-types";
 
 function txt(fd: FormData, key: string): string {
   const v = fd.get(key);
@@ -78,12 +80,15 @@ function monthKey(raw: string): string | null {
 }
 
 /** Redirect back to the right Employees-dept PAGE keeping the working month. */
-function goBack(fd: FormData, fallbackPage: "employees" | "pay", toast: string): never {
+function goBack(fd: FormData, fallbackPage: "employees" | "pay", toast: string, step = false): never {
   const ym = txt(fd, "return_month");
   const page = (txt(fd, "return_page") || fallbackPage) === "pay" ? "pay" : "employees";
   const base = page === "pay" ? "/salary/pay" : "/salary";
   const q = new URLSearchParams();
   if (page === "pay" && /^\d{4}-\d{2}$/.test(ym)) q.set("month", ym);
+  // …and saving a row must stay inside the batch it belongs to.
+  const batch = txt(fd, "return_batch");
+  if (page === "pay" && /^[0-9a-f-]{36}$/i.test(batch)) q.set("batch", batch);
   // Saving a man in Unit 2 must land back in Unit 2, on the same job.
   if (page === "employees") {
     for (const k of ["unit", "desig"] as const) {
@@ -92,9 +97,10 @@ function goBack(fd: FormData, fallbackPage: "employees" | "pay", toast: string):
     }
   }
   q.set("toast", toast);
-  // replace on the employees page: it returns to where the person already
-  // is, and a pushed copy made Back do nothing once per save.
-  redirect(`${base}?${q.toString()}`, page === "employees" ? RedirectType.replace : RedirectType.push);
+  // replace: it returns to where the person already is, and a pushed copy
+  // made Back do nothing once per save. `step` is for the one action that
+  // does move them on — a new batch opens.
+  redirect(`${base}?${q.toString()}`, step ? RedirectType.push : RedirectType.replace);
 }
 
 async function guard() {
@@ -178,32 +184,22 @@ export async function upsertSalaryEmployeeAction(formData: FormData): Promise<vo
     row.tds_percent = tdsPctRaw === "" ? 10 : num(formData, "tds_percent");
   }
 
-  // Minimum wage rate (mig 197) — reference figure for the register. Written in
-  // a SEPARATE, best-effort update so a DB that hasn't run 197 yet still saves
-  // the employee (the update just errors silently and is ignored).
-  const minWage = formData.has("min_wage_rate")
-    ? (txt(formData, "min_wage_rate") === "" ? null : num(formData, "min_wage_rate"))
-    : undefined;
-  const proposed: Record<string, unknown> = { ...row, ...(minWage !== undefined ? { min_wage_rate: minWage } : {}) };
+  // Minimum wage rate (mig 197) — reference figure for the register.
+  if (formData.has("min_wage_rate")) row.min_wage_rate = txt(formData, "min_wage_rate") === "" ? null : num(formData, "min_wage_rate");
 
-  let savedId = id;
   if (id) {
     // Snapshot before the write so the timeline can log what changed.
     const { data: before } = await admin.from("salary_employees").select("*").eq("id", id).maybeSingle();
     const { error } = await admin.from("salary_employees").update({ ...row, updated_at: new Date().toISOString() } as never).eq("id", id);
     if (error) go(`Could not save: ${error.message}`);
-    const changes = before ? diffEmployee(before as Record<string, unknown>, proposed) : [];
+    const changes = before ? diffEmployee(before as Record<string, unknown>, row) : [];
     void logAudit(profile.id, "salary_employee_updated", "salary_employee", id, { name, changes });
   } else {
     const { data: ins, error } = await admin.from("salary_employees").insert({ ...row, created_by: profile.id } as never).select("id").single();
     if (error) go(`Could not add: ${error.message}`);
-    savedId = (ins as { id: string } | null)?.id ?? "";
+    const savedId = (ins as { id: string } | null)?.id ?? "";
     // Key the "added" event by the new employee id so the timeline finds it.
     void logAudit(profile.id, "salary_employee_added", "salary_employee", savedId || name, { name, added: true });
-  }
-  if (minWage !== undefined && savedId) {
-    // Error (e.g. column missing before mig 197) is intentionally not surfaced.
-    await admin.from("salary_employees").update({ min_wage_rate: minWage } as never).eq("id", savedId);
   }
   revalidatePath("/salary");
   go(id ? "Employee updated" : "Employee added");
@@ -335,7 +331,8 @@ export async function prepareSalaryBatchAction(formData: FormData): Promise<void
   const skipped = scoped.length - fresh.length;
   void logAudit(profile.id, "salary_batch_prepared", "salary_batch", batchId, { month: month!, kind, values, rows: rows.length, skipped });
   revalidatePath("/salary");
-  go(`Batch "${label}" — ${rows.length} employee${rows.length === 1 ? "" : "s"} prepared${skipped > 0 ? ` (${skipped} already done)` : ""}`);
+  formData.set("return_batch", batchId);
+  goBack(formData, "pay", `${rows.length} employee${rows.length === 1 ? "" : "s"} added${skipped > 0 ? ` (${skipped} were already in a batch)` : ""}`, true);
 }
 
 /** Edit one DRAFT row's amounts — net recomputed server-side. The UPDATE
@@ -351,16 +348,13 @@ export async function updateSalaryPaymentAction(formData: FormData): Promise<voi
   // here (the accountant only enters attendance + OT/advance/deduction/addition —
   // the earned base and PF are DERIVED, never typed).
   const { data: rowData, error: rErr } = await admin
-    .from("salary_payments").select("employee_id, month, batch_id").eq("id", id).maybeSingle();
+    .from("salary_payments").select("month, batch_id, salary_employees(*)").eq("id", id).maybeSingle();
   if (rErr) go(`Could not load the row: ${rErr.message}`);
   if (!rowData) go("Row not found");
-  const r0 = rowData as { employee_id: string; month: string; batch_id: string | null };
+  const r0 = rowData as unknown as { month: string; batch_id: string | null; salary_employees: Record<string, unknown> | null };
   if (await rowBatchLocked(admin, r0.batch_id)) {
-    go("This batch is already IN an HDFC FILE — amounts are locked so the records match the bank file. Owner can ↺ re-allow the sheet first.");
+    go("The bank file for this batch is already downloaded, so amounts are locked. The owner can allow the file again first.");
   }
-  const { data: empData } = await admin
-    .from("salary_employees").select("*").eq("id", r0.employee_id).maybeSingle();
-  const emp = (empData ?? {}) as Record<string, unknown>;
 
   const attendanceRaw = txt(formData, "attendance_days");
   const attendance = attendanceRaw === "" ? null : num(formData, "attendance_days");
@@ -370,15 +364,10 @@ export async function updateSalaryPaymentAction(formData: FormData): Promise<voi
   const ded = num(formData, "other_deduction");
   const add = num(formData, "addition");
 
-  // Fixed ⇒ full monthly salary whatever the attendance; by-attendance ⇒
-  // salary × (attendance ÷ days-in-month). PF + ESI follow the earned gross.
-  const salaryType = (emp.salary_type as string) === "variable" ? ("variable" as const) : ("fixed" as const);
-  const gross = earnedSalary({ monthlySalary: Number(emp.monthly_salary) || 0, dailySalary: emp.daily_salary == null ? null : Number(emp.daily_salary), salaryType, attendanceDays: attendance, monthKey: r0.month });
-  const pf = computePf(gross, Number(emp.pf_percent), !!emp.pf_enabled);
-  const esi = computeEsi(gross, Number.isFinite(Number(emp.esi_percent)) ? Number(emp.esi_percent) : 0.75, !!emp.esi_enabled);
-  const tds = computeTds(gross, Number.isFinite(Number(emp.tds_percent)) ? Number(emp.tds_percent) : 10, !!emp.tds_enabled);
-  // Actual pay = earned − PF − ESI − TDS + overtime − advance − other deduction + addition.
-  const net = Math.round((gross - pf - esi - tds + ot - advance - ded + add) * 100) / 100;
+  const { gross, pfAmount: pf, esiAmount: esi, tdsAmount: tds, net } = payFigures(
+    mapEmployee(r0.salary_employees ?? {}), attendance,
+    { otAmount: ot, advance, otherDeduction: ded, addition: add }, r0.month,
+  );
 
   const { data, error } = await admin.from("salary_payments")
     .update({
@@ -391,10 +380,69 @@ export async function updateSalaryPaymentAction(formData: FormData): Promise<voi
     .eq("id", id).eq("status", "draft")
     .select("id");
   if (error) go(`Could not save: ${error.message}`);
-  if ((data ?? []).length === 0) go("Row not found or already PAID — paid rows can't be edited");
+  if ((data ?? []).length === 0) go("Already paid, so it can't be changed");
   void logAudit(profile.id, "salary_payment_updated", "salary_payment", id, { gross, pf, net });
   revalidatePath("/salary");
-  go("Row updated");
+  go("Saved");
+}
+
+/**
+ * Days worked, for as many people as were typed since the last save.
+ *
+ * Called by the table itself while somebody types down the list, so it
+ * answers with figures instead of redirecting: a page reload per person
+ * was 87 reloads a month. Amounts are worked out here from the person's
+ * own settings, never taken from the browser, and a paid or bank-filed
+ * row is refused exactly as it is in the edit box.
+ */
+export async function saveDaysAction(
+  batchId: string,
+  entries: Array<{ id: string; days: number | null }>,
+): Promise<{ ok: true; rows: SavedDays[] } | { ok: false; error: string }> {
+  const { profile } = await requireAuth();
+  if (!canUseSalary(profile)) return { ok: false, error: "Not allowed." };
+  const want = new Map<string, number | null>();
+  for (const e of Array.isArray(entries) ? entries.slice(0, 500) : []) {
+    const days = e.days == null ? null : Math.round(Number(e.days) * 100) / 100;
+    // 62 is a typing guard ("265"), not a rule about how much a man may work.
+    if (days != null && !(days >= 0 && days <= 62)) return { ok: false, error: "Check the number of days." };
+    want.set(String(e.id), days);
+  }
+  if (!batchId || want.size === 0) return { ok: false, error: "Nothing to save." };
+
+  const admin = createAdminSupabaseClient();
+  const [rowsRes, locked] = await Promise.all([
+    admin.from("salary_payments")
+      .select("id, month, ot_amount, advance, other_deduction, addition, salary_employees(*)")
+      .eq("batch_id", batchId).eq("status", "draft").in("id", [...want.keys()]),
+    rowBatchLocked(admin, batchId),
+  ]);
+  if (locked) return { ok: false, error: "The bank file is already downloaded, so days are locked." };
+  if (rowsRes.error) return { ok: false, error: rowsRes.error.message };
+  const rows = (rowsRes.data ?? []) as unknown as Array<Record<string, unknown> & { salary_employees: Record<string, unknown> | null }>;
+  if (rows.length < want.size) return { ok: false, error: "Someone was paid or removed meanwhile. Reload the page." };
+
+  const n = (v: unknown) => Number(v) || 0;
+  const out: SavedDays[] = [];
+  for (let i = 0; i < rows.length; i += 20) {
+    const done = await Promise.all(rows.slice(i, i + 20).map(async (r) => {
+      const id = String(r.id);
+      const days = want.get(id) ?? null;
+      const f = payFigures(
+        mapEmployee(r.salary_employees ?? {}), days,
+        { otAmount: n(r.ot_amount), advance: n(r.advance), otherDeduction: n(r.other_deduction), addition: n(r.addition) },
+        String(r.month),
+      );
+      const { data, error } = await admin.from("salary_payments")
+        .update({ attendance_days: days, gross: f.gross, pf_amount: f.pfAmount, esi_amount: f.esiAmount, tds_amount: f.tdsAmount, net: f.net } as never)
+        .eq("id", id).eq("status", "draft").select("id");
+      return !error && (data ?? []).length === 1 ? { id, days, ...f } : null;
+    }));
+    for (const d of done) if (d) out.push(d);
+  }
+  if (out.length) void logAudit(profile.id, "salary_days_saved", "salary_batch", batchId, { rows: out.map((r) => ({ id: r.id, days: r.days, net: r.net })) });
+  if (out.length < rows.length) return { ok: false, error: "Some days did not save. Try again." };
+  return { ok: true, rows: out };
 }
 
 /** Remove one DRAFT row (employee skipped this month) — same atomic guard. */
@@ -407,14 +455,14 @@ export async function removeSalaryPaymentAction(formData: FormData): Promise<voi
   // file would no longer match the records.
   const { data: r0 } = await admin.from("salary_payments").select("batch_id").eq("id", id).maybeSingle();
   if (r0 && (await rowBatchLocked(admin, (r0 as { batch_id: string | null }).batch_id))) {
-    go("This batch is already IN an HDFC FILE — rows are locked so the records match the bank file. Owner can ↺ re-allow the sheet first.");
+    go("The bank file is already downloaded, so nobody can be removed. The owner can allow the file again first.");
   }
   const { data, error } = await admin.from("salary_payments")
     .delete()
     .eq("id", id).eq("status", "draft")
     .select("id");
   if (error) go(`Could not remove: ${error.message}`);
-  if ((data ?? []).length === 0) go("Row not found or already PAID — paid rows can't be removed");
+  if ((data ?? []).length === 0) go("Already paid, so this person can't be removed");
   void logAudit(profile.id, "salary_payment_removed", "salary_payment", id, {});
   // If that was the batch's LAST row, delete the now-empty batch so it doesn't
   // linger as a "0 employees" card (Daksh). Paid rows can't be removed, so a
@@ -428,7 +476,7 @@ export async function removeSalaryPaymentAction(formData: FormData): Promise<voi
     }
   }
   revalidatePath("/salary");
-  go("Row removed for this month");
+  go("Removed from this month");
 }
 
 /** Drop an ENTIRE batch — delete all its draft rows AND the batch itself, so the
@@ -444,18 +492,18 @@ export async function dropSalaryBatchAction(formData: FormData): Promise<void> {
   const batchId = txt(formData, "batch_id");
   if (!batchId) go("Missing batch");
   const { data: batch } = await admin.from("salary_batches").select("id, status, hdfc_generated_at").eq("id", batchId).maybeSingle();
-  if (!batch) go("Batch not found — it may already be gone");
+  if (!batch) go("This batch is already deleted");
   const b = batch as { status: string; hdfc_generated_at: string | null };
-  if (b.status === "paid") go("This batch is already PAID — it can't be dropped.");
-  if (b.hdfc_generated_at) go("This batch is IN an HDFC FILE — an owner must ↺ re-allow it before it can be dropped.");
+  if (b.status === "paid") go("This batch is already paid, so it can't be deleted");
+  if (b.hdfc_generated_at) go("The bank file is already downloaded. The owner must allow the file again before deleting");
   const { count: paidCount } = await admin.from("salary_payments").select("id", { count: "exact", head: true }).eq("batch_id", batchId).eq("status", "paid");
-  if ((paidCount ?? 0) > 0) go("This batch has paid rows — it can't be dropped.");
+  if ((paidCount ?? 0) > 0) go("Some people in this batch are already paid, so it can't be deleted");
   const { error: delRows } = await admin.from("salary_payments").delete().eq("batch_id", batchId).eq("status", "draft");
-  if (delRows) go(`Could not drop the batch: ${delRows.message}`);
+  if (delRows) go(`Could not delete the batch: ${delRows.message}`);
   await admin.from("salary_batches").delete().eq("id", batchId);
   void logAudit(profile.id, "salary_batch_dropped", "salary_batch", batchId, {});
   revalidatePath("/salary");
-  go("Batch dropped");
+  go("Batch deleted");
 }
 
 /** Owner (or developer) approves a salary batch (mig 198) → unlocks its HDFC CSV.
@@ -476,10 +524,10 @@ export async function approveSalaryBatchAction(formData: FormData): Promise<void
     .update({ approved_at: new Date().toISOString(), approved_by: profile.id } as never)
     .eq("id", batchId).is("approved_at", null).select("id");
   if (error) go(`Could not approve: ${error.message}`);
-  if ((data ?? []).length === 0) go("Batch already approved (or not found)");
+  if ((data ?? []).length === 0) go("Already approved");
   void logAudit(profile.id, "salary_batch_approved", "salary_batch", batchId, {});
   revalidatePath("/salary");
-  go("Batch approved — HDFC CSV unlocked");
+  go("Approved. The bank file can be downloaded now");
 }
 
 /** Mark ONE batch's draft rows paid (after paying via its bank sheet). */
@@ -495,13 +543,13 @@ export async function markSalaryBatchPaidAction(formData: FormData): Promise<voi
     .select("id");
   if (error) go(`Could not mark paid: ${error.message}`);
   const n = (data ?? []).length;
-  if (n === 0) go("Nothing in draft in this batch");
+  if (n === 0) go("Everyone in this batch is already paid");
   await admin.from("salary_batches")
     .update({ status: "paid", paid_at: now, paid_by: profile.id } as never)
     .eq("id", batchId);
   void logAudit(profile.id, "salary_batch_paid", "salary_batch", batchId, { rows: n });
   revalidatePath("/salary");
-  go(`Batch marked PAID — ${n} salary row${n === 1 ? "" : "s"}`);
+  go(`Marked as paid: ${n} employee${n === 1 ? "" : "s"}`);
 }
 
 /** Wrap a month's pre-mig-193 UNBATCHED rows into a batch so they use the
@@ -526,11 +574,11 @@ export async function groupUnbatchedIntoBatchAction(formData: FormData): Promise
   const n = (data ?? []).length;
   if (n === 0) {
     await admin.from("salary_batches").delete().eq("id", batchId).then(() => undefined, () => undefined);
-    go("No unbatched draft rows to group");
+    go("Nothing left to put in a batch");
   }
   void logAudit(profile.id, "salary_rows_batched", "salary_batch", batchId, { month: month!, rows: n });
   revalidatePath("/salary");
-  go(`Grouped ${n} row${n === 1 ? "" : "s"} into a batch`);
+  go(`${n} employee${n === 1 ? "" : "s"} put in a batch`);
 }
 
 /** Owner/developer only — clear a batch's "IN HDFC FILE" lock so the sheet
@@ -539,7 +587,7 @@ export async function groupUnbatchedIntoBatchAction(formData: FormData): Promise
 export async function unlockBatchHdfcAction(formData: FormData): Promise<void> {
   const { profile, admin } = await guard();
   const go = (t: string): never => goBack(formData, "pay", t);
-  if (!["owner", "developer"].includes(profile.role)) go("Only the owner can re-allow the bank sheet");
+  if (!["owner", "developer"].includes(profile.role)) go("Only the owner can allow the bank file again");
   const batchId = txt(formData, "batch_id");
   if (!batchId) go("Missing batch");
   const { error } = await admin.from("salary_batches")
@@ -548,14 +596,14 @@ export async function unlockBatchHdfcAction(formData: FormData): Promise<void> {
   if (error) go(`Could not unlock: ${error.message}`);
   void logAudit(profile.id, "salary_batch_hdfc_unlocked", "salary_batch", batchId, {});
   revalidatePath("/salary");
-  go("Bank sheet re-allowed for this batch");
+  go("The bank file can be downloaded again");
 }
 
 /** Revert ONE paid row to draft — owner/developer only (mistake fix). */
 export async function unmarkSalaryPaymentPaidAction(formData: FormData): Promise<void> {
   const { profile, admin } = await guard();
   const go = (t: string): never => goBack(formData, "pay", t);
-  if (!["owner", "developer"].includes(profile.role)) go("Only the owner can un-mark a paid salary");
+  if (!["owner", "developer"].includes(profile.role)) go("Only the owner can change a paid salary");
   const id = txt(formData, "id");
   if (!id) go("Missing row");
   const { data, error } = await admin.from("salary_payments")
@@ -563,7 +611,7 @@ export async function unmarkSalaryPaymentPaidAction(formData: FormData): Promise
     .eq("id", id).eq("status", "paid")
     .select("id, batch_id");
   if (error) go(`Could not revert: ${error.message}`);
-  if ((data ?? []).length === 0) go("Row is not in PAID state");
+  if ((data ?? []).length === 0) go("This person is not marked as paid");
   // A paid batch with a reverted row is no longer fully paid — move the batch
   // back to draft so it shows its buttons again.
   const bId = ((data ?? [])[0] as { batch_id?: string | null }).batch_id;
@@ -575,7 +623,7 @@ export async function unmarkSalaryPaymentPaidAction(formData: FormData): Promise
   }
   void logAudit(profile.id, "salary_payment_unpaid", "salary_payment", id, {});
   revalidatePath("/salary");
-  go("Row moved back to draft");
+  go("Marked as not paid");
 }
 
 // ── Import employees from an Excel sheet (Daksh Jul 2026) ────────────

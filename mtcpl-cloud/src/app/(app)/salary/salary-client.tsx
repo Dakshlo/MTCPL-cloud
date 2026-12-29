@@ -5,7 +5,7 @@
  *
  * Split across THREE pages, each rendering one exported view:
  *   /salary          → <EmployeesView>   (master, one unit at a time — employees-view.tsx)
- *   /salary/pay      → <PayMonthView>    (monthly salary batches + HDFC CSV)
+ *   /salary/pay      → <PayView>         (a month, then one batch — pay-view.tsx)
  *   /salary/records  → <RecordsView>     (Salary paid · PF · ESI, 3 sections)
  *
  * Forms post to the server actions (redirect + ?toast=); the MTCPL spinner
@@ -13,28 +13,25 @@
  */
 
 import { useEffect, useMemo, useState, useTransition } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useFormStatus } from "react-dom";
 import { FinanceLoadingOverlay } from "@/components/finance-loading-overlay";
 import { Combobox } from "@/app/(app)/invoicing/_ui/combobox";
-import { PF_WAGE_CEILING, computePf, computeEsi, computeTds, earnedSalary, daysInSalaryMonth } from "@/lib/salary-permissions";
+import { PF_WAGE_CEILING } from "@/lib/salary-permissions";
 import { designationColor } from "@/lib/salary-designation-color";
 import { compareUnits } from "@/lib/salary-units";
-import { KpiCard, KpiRow, DesigChip, SALARY_TABLE, segStyle, Pill, NO_DESIG, NO_ORG } from "./_ui/salary-ui";
+import { KpiCard, KpiRow, segStyle, NO_DESIG, NO_ORG } from "./_ui/salary-ui";
 import type { SalaryEmployee, SalaryPaymentRow, SalaryBatch, PaidRow, PendingBatch } from "./salary-types";
-import {
-  upsertSalaryEmployeeAction,
-  prepareSalaryBatchAction, updateSalaryPaymentAction, removeSalaryPaymentAction,
-  markSalaryBatchPaidAction, groupUnbatchedIntoBatchAction, unlockBatchHdfcAction,
-  unmarkSalaryPaymentPaidAction, dropSalaryBatchAction, approveSalaryBatchAction,
-} from "./actions";
+import { Confirm, SalaryStyles } from "./_ui/salary-parts";
+import { upsertSalaryEmployeeAction, dropSalaryBatchAction, approveSalaryBatchAction } from "./actions";
 
 export type { SalaryEmployee, SalaryPaymentRow, SalaryBatch, PaidRow };
 
 /* ── helpers + styles ──────────────────────────────────────────────── */
 
 export const inr = (n: number) => `₹ ${n.toLocaleString("en-IN", { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
-const monthLabel = (ym: string) => {
+export const monthLabel = (ym: string) => {
   const [y, m] = ym.split("-").map(Number);
   return new Date(Date.UTC(y, (m || 1) - 1, 1)).toLocaleDateString("en-IN", { month: "long", year: "numeric", timeZone: "UTC" });
 };
@@ -42,12 +39,12 @@ const monthShort = (key: string) => {
   const [y, m] = key.split("-").map(Number);
   return new Date(Date.UTC(y, (m || 1) - 1, 1)).toLocaleDateString("en-IN", { month: "short", year: "numeric", timeZone: "UTC" });
 };
-const shiftMonth = (ym: string, delta: number): string => {
+export const shiftMonth = (ym: string, delta: number): string => {
   const [y, m] = ym.split("-").map(Number);
   const d = new Date(Date.UTC(y, (m || 1) - 1 + delta, 1));
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
 };
-const dayShort = (iso: string | null) => {
+export const dayShort = (iso: string | null) => {
   if (!iso) return null;
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? null : d.toLocaleDateString("en-IN", { day: "numeric", month: "short" });
@@ -104,15 +101,6 @@ export function Hero({ icon, title, subtitle, right, toast }: { icon: string; ti
       )}
     </>
   );
-}
-
-/** Collapse state keyed by string; groups default OPEN. */
-function useCollapse() {
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
-  return {
-    isOpen: (k: string) => !collapsed.has(k),
-    toggle: (k: string) => setCollapsed((p) => { const n = new Set(p); n.has(k) ? n.delete(k) : n.add(k); return n; }),
-  };
 }
 
 /** Two-level Organization → Designation grouping. Blank org / designation sort
@@ -204,484 +192,8 @@ export function Empty({ children }: { children: React.ReactNode }) {
   return <div style={{ border: "1px dashed var(--border)", borderRadius: 12, padding: "30px 20px", textAlign: "center", color: "var(--muted)" }}>{children}</div>;
 }
 
-/* ═══════════════════ 💵 PAY MONTH VIEW ═══════════════════ */
-
-export function PayMonthView({ employees, monthYm, monthRows, batches, approvalEnabled, isBoss, toast }: {
-  employees: SalaryEmployee[]; monthYm: string; monthRows: SalaryPaymentRow[]; batches: SalaryBatch[]; approvalEnabled: boolean; isBoss: boolean; toast?: string;
-}) {
-  const router = useRouter();
-  const [navPending, startNav] = useTransition();
-  const pickMonth = (ym: string) => startNav(() => router.push(`/salary/pay?month=${ym}`));
-  const [prepareOpen, setPrepareOpen] = useState(false);
-  const [confirmPaidBatch, setConfirmPaidBatch] = useState<string | null>(null);
-  const [editRow, setEditRow] = useState<SalaryPaymentRow | null>(null);
-  const [q, setQ] = useState("");
-
-  const draft = monthRows.filter((r) => r.status === "draft");
-  const paid = monthRows.filter((r) => r.status === "paid");
-  const draftNet = draft.reduce((a, r) => a + r.net, 0);
-  const paidNet = paid.reduce((a, r) => a + r.net, 0);
-
-  const needle = q.trim().toLowerCase();
-  const match = (r: SalaryPaymentRow) => !needle || [r.employeeName, r.designation, r.organization].some((v) => (v ?? "").toLowerCase().includes(needle));
-  const rowsOfBatch = (batchId: string | null) => monthRows.filter((r) => r.batchId === batchId);
-  const unbatched = rowsOfBatch(null);
-  const inMonthIds = useMemo(() => new Set(monthRows.map((r) => r.employeeId)), [monthRows]);
-  // Hide a batch once every employee has been removed from it, so an emptied
-  // batch doesn't linger as a "0 employees" card. Uses the UNFILTERED rows, so a
-  // batch whose rows merely don't match the search still shows (with its note).
-  const visibleBatches = batches.filter((b) => rowsOfBatch(b.id).length > 0);
-
-  return (
-    <div>
-      <Hero icon="💵" title="Pay salary" subtitle="Prepare a batch → fix each card → download the HDFC bank CSV → mark the batch paid." toast={toast}
-        right={
-          <div style={{ display: "inline-flex", alignItems: "stretch", border: "1px solid var(--border)", borderRadius: 9, overflow: "hidden", background: "var(--bg)", opacity: navPending ? 0.6 : 1 }}>
-            <button type="button" disabled={navPending} onClick={() => pickMonth(shiftMonth(monthYm, -1))} title="Previous month" style={{ padding: "0 13px", fontSize: 18, fontWeight: 800, color: "var(--gold-dark)", background: "transparent", border: "none", cursor: navPending ? "wait" : "pointer" }}>‹</button>
-            <input type="month" value={monthYm} disabled={navPending} onChange={(e) => e.target.value && pickMonth(e.target.value)} style={{ ...inp, width: 150, fontWeight: 700, border: "none", borderRadius: 0, borderLeft: "1px solid var(--border)", borderRight: "1px solid var(--border)" }} />
-            <button type="button" disabled={navPending} onClick={() => pickMonth(shiftMonth(monthYm, 1))} title="Next month" style={{ padding: "0 13px", fontSize: 18, fontWeight: 800, color: "var(--gold-dark)", background: "transparent", border: "none", cursor: navPending ? "wait" : "pointer" }}>›</button>
-          </div>
-        }
-      />
-
-      <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", marginBottom: 14 }}>
-        <button type="button" onClick={() => setPrepareOpen(true)} style={{ ...btnPrimary, background: "var(--gold-dark)" }}>＋ Prepare batch</button>
-        <PfExportControl monthYm={monthYm} rows={monthRows} />
-        <RegisterExportControl monthYm={monthYm} rows={monthRows} />
-        <span style={{ marginLeft: "auto", flex: "1 1 200px", maxWidth: 340, display: monthRows.length ? "block" : "none" }}>
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search name, designation, site…" style={{ ...inp, width: "100%" }} />
-        </span>
-      </div>
-
-      <KpiRow>
-        <KpiCard label={`${monthLabel(monthYm)} · batches`} value={String(visibleBatches.length + (unbatched.length > 0 ? 1 : 0))} sub={`${monthRows.length} employee row${monthRows.length === 1 ? "" : "s"}`} tone="neutral" icon="🗂" />
-        <KpiCard label="Net to pay (draft)" value={inr(draftNet)} sub={`${draft.length} draft row${draft.length === 1 ? "" : "s"}`} tone={draft.length > 0 ? "warn" : "neutral"} icon="💸" />
-        <KpiCard label="Paid this month" value={inr(paidNet)} sub={`${paid.length} row${paid.length === 1 ? "" : "s"} paid`} tone="success" icon="✓" />
-      </KpiRow>
-
-      {monthRows.length === 0 ? (
-        <Empty>Nothing for {monthLabel(monthYm)} yet — hit <strong>＋ Prepare batch</strong> and choose who to pay.</Empty>
-      ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-          {visibleBatches.map((b, i) => (
-            <BatchCard key={b.id} seq={i + 1} batch={b} rows={rowsOfBatch(b.id).filter(match)} allRows={rowsOfBatch(b.id)} monthYm={monthYm} isBoss={isBoss} approvalEnabled={approvalEnabled}
-              onEditRow={setEditRow} confirmPaid={confirmPaidBatch === b.id} setConfirmPaid={(on) => setConfirmPaidBatch(on ? b.id : null)} />
-          ))}
-          {unbatched.length > 0 && (
-            <BatchCard seq={0} batch={null} rows={unbatched.filter(match)} allRows={unbatched} monthYm={monthYm} isBoss={isBoss} approvalEnabled={false}
-              onEditRow={setEditRow} confirmPaid={false} setConfirmPaid={() => undefined} />
-          )}
-        </div>
-      )}
-
-      {prepareOpen && <PrepareBatchModal monthYm={monthYm} employees={employees.filter((e) => e.isActive)} inMonthIds={inMonthIds} onClose={() => setPrepareOpen(false)} />}
-      {editRow && <RowModal row={editRow} monthYm={monthYm} onClose={() => setEditRow(null)} />}
-      <FinanceLoadingOverlay show={navPending} label="Loading month…" />
-    </div>
-  );
-}
-
-/** One payment batch — header, employee mini-cards, HDFC CSV + mark-paid. */
-function BatchCard({ seq, batch, rows, allRows, monthYm, isBoss, approvalEnabled, onEditRow, confirmPaid, setConfirmPaid }: {
-  seq: number; batch: SalaryBatch | null; rows: SalaryPaymentRow[]; allRows: SalaryPaymentRow[];
-  monthYm: string; isBoss: boolean; approvalEnabled: boolean; onEditRow: (r: SalaryPaymentRow) => void;
-  confirmPaid: boolean; setConfirmPaid: (on: boolean) => void;
-}) {
-  const [confirmDrop, setConfirmDrop] = useState(false);
-  const draft = allRows.filter((r) => r.status === "draft");
-  const paidRows = allRows.filter((r) => r.status === "paid");
-  const netTotal = allRows.reduce((a, r) => a + r.net, 0);
-  const missingBank = draft.filter((r) => !r.hasBank);
-  const noAttendance = draft.filter((r) => r.salaryType === "variable" && r.attendanceDays == null);
-  const isPaid = batch ? batch.status === "paid" : draft.length === 0 && paidRows.length > 0;
-  const locked = !!batch?.hdfcGeneratedAt;
-  // Mig 198 — owner approval. When approvalEnabled is off (pre-migration) or
-  // there's no batch, everything counts as approved so the CSV keeps working.
-  const approved = !approvalEnabled || !batch || !!batch.approvedAt;
-  const pendingApproval = !!batch && approvalEnabled && !batch.approvedAt && !isPaid;
-  const hdfcReady = !!batch && !isPaid && !locked && approved && draft.length > 0 && missingBank.length === 0 && noAttendance.length === 0;
-  const blockReason =
-    !batch ? "Group these rows into a batch first"
-    : isPaid ? "Batch is already paid"
-    : pendingApproval ? "Waiting for owner approval"
-    : draft.length === 0 ? "No draft rows"
-    : missingBank.length > 0 ? `Incomplete info: ${missingBank.map((r) => r.employeeName).join(", ")}`
-    : noAttendance.length > 0 ? `Attendance needed: ${noAttendance.map((r) => r.employeeName).join(", ")}`
-    : "";
-
-  // A locked (downloaded-into-HDFC, not-yet-paid) batch gets a big banner + a
-  // diagonal watermark + greyed-out table so it's obviously in a bank file.
-  const showLock = locked && !isPaid;
-  // Whole-rupee cell formatters for the batch register table.
-  const m0 = (n: number) => (n ? n.toLocaleString("en-IN", { maximumFractionDigits: 2 }) : "—");
-  const mAll = (n: number) => n.toLocaleString("en-IN", { maximumFractionDigits: 2 });
-
-  return (
-    <div style={{ position: "relative", border: showLock ? "2px solid #1e40af" : "1px solid var(--border)", borderRadius: 14, background: "var(--surface)", boxShadow: "var(--shadow)", overflow: "hidden", opacity: isPaid ? 0.92 : 1 }}>
-      {showLock && (
-        <div aria-hidden style={{ position: "absolute", inset: 0, zIndex: 4, pointerEvents: "none", display: "grid", placeItems: "center", overflow: "hidden" }}>
-          <span style={{ transform: "rotate(-18deg)", fontSize: "clamp(28px, 6vw, 60px)", fontWeight: 900, letterSpacing: "0.12em", color: "rgba(30,64,175,0.13)", whiteSpace: "nowrap" }}>🔒 IN HDFC FILE</span>
-        </div>
-      )}
-      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", padding: "12px 16px", background: "var(--bg)", borderBottom: "1px solid var(--border)", position: "relative", zIndex: 3 }}>
-        <span style={{ fontSize: 14.5, fontWeight: 900 }}>{batch ? `${seq}. 🗂 ${batch.label}` : "🗂 Earlier rows (no batch)"}</span>
-        <span style={{ fontSize: 11.5, fontWeight: 700, color: "var(--muted)" }}>{allRows.length} employee{allRows.length === 1 ? "" : "s"}</span>
-        {isPaid ? <Pill label={`✓ PAID${batch?.paidAt ? ` · ${dayShort(batch.paidAt)}` : ""}`} tone="success" />
-          : locked ? <Pill label="🔒 In HDFC file" tone="gold" />
-          : <Pill label="Draft" tone="warn" />}
-        <span style={{ marginLeft: "auto", fontFamily: "ui-monospace, monospace", fontWeight: 900, fontSize: 15, color: isPaid ? "#15803d" : "var(--text)" }}>{inr(netTotal)}</span>
-      </div>
-
-      {showLock && (
-        <div style={{ position: "relative", zIndex: 3, display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", padding: "10px 16px", background: "rgba(30,64,175,0.1)", borderBottom: "1px solid rgba(30,64,175,0.35)", color: "#1e40af" }}>
-          <span style={{ fontSize: 14, fontWeight: 900, letterSpacing: "0.06em" }}>🔒 IN HDFC FILE</span>
-          <span style={{ fontSize: 11.5, fontWeight: 700, opacity: 0.85 }}>downloaded {dayShort(batch!.hdfcGeneratedAt)} — re-download blocked so this batch can&apos;t be paid twice. Mark it paid, or {isBoss ? "↺ re-allow below" : "ask an owner to re-allow"}.</span>
-        </div>
-      )}
-
-      {pendingApproval && (
-        <div style={{ position: "relative", zIndex: 3, display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", padding: "10px 16px", background: "rgba(217,119,6,0.1)", borderBottom: "1px solid rgba(217,119,6,0.35)", color: "#b45309" }}>
-          <span style={{ fontSize: 14, fontWeight: 900, letterSpacing: "0.04em" }}>⏳ WAITING FOR OWNER APPROVAL</span>
-          <span style={{ fontSize: 11.5, fontWeight: 700, opacity: 0.9 }}>The HDFC bank CSV is locked until an owner approves this batch.</span>
-          {isBoss && (
-            <form action={approveSalaryBatchAction} style={{ marginLeft: "auto" }}>
-              <input type="hidden" name="batch_id" value={batch!.id} />
-              <ReturnCtx monthYm={monthYm} page="pay" />
-              <FormPending label="Approving…" />
-              <button type="submit" style={{ ...btnPrimary, background: "#b45309", padding: "7px 14px" }}>✓ Approve batch</button>
-            </form>
-          )}
-        </div>
-      )}
-
-      <div style={{ padding: 14, position: "relative", zIndex: 3 }}>
-        {rows.length === 0 ? (
-          <div style={{ fontSize: 12.5, color: "var(--muted)", padding: "6px 2px" }}>No employee matches the search in this batch.</div>
-        ) : (
-          <div style={{ overflowX: "auto", border: "1px solid var(--border)", borderRadius: 10, filter: showLock ? "grayscale(1)" : undefined, opacity: showLock ? 0.6 : 1 }}>
-            <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 760 }}>
-              <thead>
-                <tr>
-                  {["#", "Employee", "Earned", "OT +", "PF −", "ESI −", "TDS −", "Adv −", "Deduct −", "Add +", "Net", ""].map((h, i) => (
-                    <th key={i} style={{ padding: "7px 9px", fontSize: 9.5, fontWeight: 800, textTransform: "uppercase", letterSpacing: "0.03em", color: "var(--muted)", textAlign: i >= 2 && i <= 10 ? "right" : "left", whiteSpace: "nowrap", borderBottom: "2px solid var(--border)", background: "var(--bg)" }}>{h}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((r, idx) => {
-                  const isDraft = r.status === "draft";
-                  const issue = isDraft && !r.hasBank ? "bank" : isDraft && r.salaryType === "variable" && r.attendanceDays == null ? "attendance" : null;
-                  const rowBg = issue === "bank" ? "rgba(220,38,38,0.06)" : issue === "attendance" ? "rgba(217,119,6,0.07)" : r.status === "paid" ? "rgba(22,101,52,0.045)" : idx % 2 ? "var(--bg)" : "transparent";
-                  const cell: React.CSSProperties = { padding: "8px 9px", fontSize: 12, borderBottom: "1px solid var(--border)", whiteSpace: "nowrap", color: "var(--text)" };
-                  const num: React.CSSProperties = { ...cell, textAlign: "right", fontFamily: "ui-monospace, monospace" };
-                  return (
-                    <tr key={r.id} onClick={() => onEditRow(r)} title={isDraft ? "Edit this row — attendance, OT, advance, deduction…" : "Paid — open to view (owner can un-mark)"} style={{ background: rowBg, cursor: "pointer" }}>
-                      <td style={{ ...cell, color: "var(--muted)" }}>{idx + 1}</td>
-                      <td style={cell}>
-                        <span style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                          <span style={{ fontWeight: 800 }}>{r.employeeName}</span>
-                          <DesigChip name={r.designation} size="sm" />
-                          {r.salaryType === "variable" && <span style={{ fontSize: 9, fontWeight: 800, color: "#b45309" }}>⏱ {r.attendanceDays != null ? `${r.attendanceDays}d` : "NO ATT"}</span>}
-                          {issue === "bank" && <span style={{ fontSize: 9.5, fontWeight: 800, color: "#b91c1c" }}>⚠ no bank a/c</span>}
-                          {issue === "attendance" && <span style={{ fontSize: 9.5, fontWeight: 800, color: "#b45309" }}>⏱ needs attendance</span>}
-                          {r.status === "paid" && <span style={{ fontSize: 9.5, fontWeight: 700, color: "#15803d" }}>✓ paid{dayShort(r.paidAt) ? ` ${dayShort(r.paidAt)}` : ""}</span>}
-                        </span>
-                      </td>
-                      <td style={{ ...num, fontWeight: 700 }}>{mAll(r.gross)}</td>
-                      <td style={num}>{m0(r.otAmount)}</td>
-                      <td style={num}>{m0(r.pfAmount)}</td>
-                      <td style={num}>{m0(r.esiAmount)}</td>
-                      <td style={num}>{m0(r.tdsAmount)}</td>
-                      <td style={num}>{m0(r.advance)}</td>
-                      <td style={num}>{m0(r.otherDeduction)}</td>
-                      <td style={num}>{m0(r.addition)}</td>
-                      <td style={{ ...num, fontWeight: 800, color: r.status === "paid" ? "#15803d" : "var(--text)" }}>{mAll(r.net)}</td>
-                      <td style={{ ...cell, textAlign: "center", color: locked && isDraft ? "#1e40af" : "var(--muted)" }}>{isDraft ? (locked ? "🔒" : "✎") : "✓"}</td>
-                    </tr>
-                  );
-                })}
-                <tr>
-                  <td style={{ padding: "8px 9px", fontSize: 11, fontWeight: 900, background: "var(--bg)", borderTop: "2px solid var(--border)" }} colSpan={10}>TOTAL · {rows.length} employee{rows.length === 1 ? "" : "s"}</td>
-                  <td style={{ padding: "8px 9px", fontSize: 12.5, fontWeight: 900, textAlign: "right", fontFamily: "ui-monospace, monospace", background: "var(--bg)", borderTop: "2px solid var(--border)", color: "#15803d" }}>{mAll(rows.reduce((a, r) => a + r.net, 0))}</td>
-                  <td style={{ background: "var(--bg)", borderTop: "2px solid var(--border)" }} />
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        {(draft.length > 0 || !batch) && (
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginTop: 12 }}>
-            {batch ? (
-              <>
-                <HdfcCsvButton month={monthYm} batchId={batch.id} ready={hdfcReady} locked={locked} count={draft.length} blockReason={blockReason} />
-                <a href={`/api/salary/hdfc-preview-export?month=${monthYm}&batch=${batch.id}`} target="_blank" rel="noopener noreferrer"
-                  title="Readable Excel of this batch — names, bank details & amounts. Download any number of times to verify what the CSV contains."
-                  style={{ ...btnGhost, textDecoration: "none", display: "inline-flex", alignItems: "center", gap: 6 }}>
-                  📊 Excel view
-                </a>
-                {locked && isBoss && !isPaid && (
-                  <form action={unlockBatchHdfcAction}>
-                    <input type="hidden" name="batch_id" value={batch.id} />
-                    <ReturnCtx monthYm={monthYm} page="pay" />
-                    <FormPending label="Re-allowing…" />
-                    <button type="submit" title="Owner only — allow generating the CSV again (file was lost)" style={{ ...btnGhost, padding: "6px 11px", fontSize: 11.5 }}>↺ Re-allow</button>
-                  </form>
-                )}
-                {!hdfcReady && !locked && blockReason && (
-                  <span style={{ fontSize: 11.5, fontWeight: 700, color: missingBank.length > 0 ? "#b91c1c" : "#b45309" }}>{blockReason}</span>
-                )}
-                {!locked && (confirmDrop ? (
-                  <span style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
-                    <span style={{ fontSize: 12, fontWeight: 700, color: "#b91c1c" }}>Drop this whole batch ({draft.length})?</span>
-                    <form action={dropSalaryBatchAction} style={{ display: "inline" }}>
-                      <input type="hidden" name="batch_id" value={batch.id} />
-                      <ReturnCtx monthYm={monthYm} page="pay" />
-                      <FormPending label="Dropping…" />
-                      <button type="submit" style={{ ...btnGhost, color: "#fff", background: "#b91c1c", border: "none" }}>Yes, drop</button>
-                    </form>
-                    <button type="button" onClick={() => setConfirmDrop(false)} style={btnGhost}>No</button>
-                  </span>
-                ) : (
-                  <button type="button" onClick={() => setConfirmDrop(true)} title="Delete this whole batch (all its employees) at once" style={{ ...btnGhost, color: "#b91c1c" }}>🗑 Drop batch</button>
-                ))}
-                {draft.length > 0 && (confirmPaid ? (
-                  <span style={{ display: "inline-flex", gap: 6, alignItems: "center", marginLeft: "auto" }}>
-                    <span style={{ fontSize: 12, fontWeight: 700, color: "#15803d" }}>Paid from the bank — mark {draft.length} row{draft.length === 1 ? "" : "s"} PAID?</span>
-                    <form action={markSalaryBatchPaidAction} style={{ display: "inline" }}>
-                      <input type="hidden" name="batch_id" value={batch.id} />
-                      <ReturnCtx monthYm={monthYm} page="pay" />
-                      <FormPending label="Marking paid…" />
-                      <button type="submit" style={{ ...btnPrimary, background: "#15803d" }}>Yes, mark paid</button>
-                    </form>
-                    <button type="button" onClick={() => setConfirmPaid(false)} style={btnGhost}>No</button>
-                  </span>
-                ) : (
-                  <button type="button" onClick={() => setConfirmPaid(true)} style={{ ...btnGhost, marginLeft: "auto" }}>✓ Mark batch paid</button>
-                ))}
-              </>
-            ) : (
-              draft.length > 0 && (
-                <form action={groupUnbatchedIntoBatchAction}>
-                  <input type="hidden" name="month" value={monthYm} />
-                  <ReturnCtx monthYm={monthYm} page="pay" />
-                  <FormPending label="Grouping…" />
-                  <button type="submit" style={btnPrimary} title="Wrap these earlier rows into a batch so they use the bank-CSV flow">⚙ Group into a batch · {draft.length}</button>
-                </form>
-              )
-            )}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-/** HDFC bulk-payment CSV download for one batch. Fetches the CSV client-side so
- *  the button blocks the INSTANT the download succeeds (the server also stamps
- *  the batch lock) — no page refresh needed, which fixes the old "nothing seems
- *  to happen until I refresh" gap. A 409 (already in a file / raced in another
- *  tab) also flips it straight to the locked state. */
-function HdfcCsvButton({ month, batchId, ready, locked, count, blockReason }: {
-  month: string; batchId: string; ready: boolean; locked: boolean; count: number; blockReason: string;
-}) {
-  const router = useRouter();
-  const [busy, setBusy] = useState(false);
-  const [done, setDone] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const blocked = locked || done;
-  const disabled = !ready || busy || blocked;
-
-  async function download() {
-    if (disabled) return;
-    setBusy(true); setErr(null);
-    try {
-      const res = await fetch(`/api/salary/hdfc-export?month=${month}&batch=${batchId}`, { cache: "no-store" });
-      if (!res.ok) {
-        let msg = "Download failed — try again.";
-        try { const j = await res.json(); if (j?.error) msg = String(j.error); } catch { /* non-JSON body */ }
-        setErr(msg);
-        if (res.status === 409) { setDone(true); router.refresh(); } // already in a file — reflect the lock
-        return;
-      }
-      const blob = await res.blob();
-      const cd = res.headers.get("Content-Disposition") || "";
-      const fn = /filename="?([^"]+)"?/.exec(cd)?.[1] || `salary-hdfc-${month}.001`;
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url; a.download = fn; document.body.appendChild(a); a.click(); a.remove();
-      URL.revokeObjectURL(url);
-      setDone(true);    // block immediately on a successful download
-      router.refresh(); // re-render with the server lock stamp → whole-batch banner + greyscale
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : "Download failed — try again.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const okColor = ready && !blocked;
-  return (
-    <>
-      <button type="button" onClick={download} disabled={disabled}
-        title={blocked ? "Already downloaded into an HDFC file — blocked so this batch can't be paid twice." : ready ? "HDFC bulk-payment CSV for THIS batch (Finance's format) — downloads, then locks the batch." : blockReason}
-        style={{ ...btnPrimary, background: okColor ? "#15803d" : "var(--border)", color: okColor ? "#fff" : "var(--muted)", cursor: disabled ? "not-allowed" : "pointer", opacity: okColor || busy ? 1 : 0.65 }}>
-        {busy ? "⏳ Downloading…" : blocked ? "🔒 HDFC CSV downloaded" : `⬇ HDFC CSV · ${count}`}
-      </button>
-      {err && <span style={{ fontSize: 11.5, fontWeight: 700, color: "#b91c1c", maxWidth: 340 }}>{err}</span>}
-    </>
-  );
-}
-
-/** Prepare-batch modal: Everyone / by Organization (each org → its own
- *  designations) / hand-picked (searchable). Employees already in a batch this
- *  month are NOT shown at all. The chosen set resolves to employee IDs. */
-function PrepareBatchModal({ monthYm, employees, inMonthIds, onClose }: {
-  monthYm: string; employees: SalaryEmployee[]; inMonthIds: Set<string>; onClose: () => void;
-}) {
-  type Mode = "everyone" | "organization" | "employees";
-  const [mode, setMode] = useState<Mode>("everyone");
-  const [selKeys, setSelKeys] = useState<Set<string>>(new Set()); // org|||desig
-  const [pickedIds, setPickedIds] = useState<Set<string>>(new Set());
-  const [empQ, setEmpQ] = useState("");
-  const { isOpen, toggle } = useCollapse();
-
-  // Only employees NOT already in a batch this month are available.
-  const available = employees.filter((e) => !inMonthIds.has(e.id));
-  const orgKey = (e: SalaryEmployee) => ((e.organization ?? "").trim() || NO_ORG);
-  const desigKey = (e: SalaryEmployee) => ((e.designation ?? "").trim() || NO_DESIG);
-  const pairKey = (org: string, desig: string) => `${org}|||${desig}`;
-
-  // org → { desig → count } over the available pool.
-  const orgTree = useMemo(() => {
-    const m = new Map<string, Map<string, number>>();
-    for (const e of available) {
-      const o = orgKey(e), d = desigKey(e);
-      const inner = m.get(o) ?? new Map<string, number>();
-      inner.set(d, (inner.get(d) ?? 0) + 1);
-      m.set(o, inner);
-    }
-    return [...m.entries()]
-      .sort((a, b) => compareUnits(a[0], b[0]))
-      .map(([org, inner]) => ({
-        org,
-        total: [...inner.values()].reduce((a, n) => a + n, 0),
-        desigs: [...inner.entries()].sort((a, b) => (a[0] === NO_DESIG ? 1 : 0) - (b[0] === NO_DESIG ? 1 : 0) || a[0].localeCompare(b[0])),
-      }));
-  }, [available]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const toggleKey = (k: string) => setSelKeys((p) => { const n = new Set(p); n.has(k) ? n.delete(k) : n.add(k); return n; });
-  const toggleOrgAll = (org: string, desigs: [string, number][]) => setSelKeys((p) => {
-    const keys = desigs.map(([d]) => pairKey(org, d));
-    const allOn = keys.every((k) => p.has(k));
-    const n = new Set(p);
-    keys.forEach((k) => (allOn ? n.delete(k) : n.add(k)));
-    return n;
-  });
-
-  const selectedIds = useMemo(() => {
-    if (mode === "everyone") return available.map((e) => e.id);
-    if (mode === "employees") return [...pickedIds];
-    return available.filter((e) => selKeys.has(pairKey(orgKey(e), desigKey(e)))).map((e) => e.id);
-  }, [mode, available, pickedIds, selKeys]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const empNeedle = empQ.trim().toLowerCase();
-  const empList = empNeedle
-    ? available.filter((e) => [e.name, e.designation, e.organization].some((v) => (v ?? "").toLowerCase().includes(empNeedle)))
-    : available;
-
-  const modeBtn = (k: Mode, label: string) => (
-    <button key={k} type="button" onClick={() => setMode(k)} style={{ flex: 1, fontSize: 12.5, fontWeight: 800, padding: "9px 10px", borderRadius: 8, border: "none", cursor: "pointer", background: mode === k ? "var(--gold)" : "transparent", color: mode === k ? "#fff" : "var(--muted)", whiteSpace: "nowrap" }}>{label}</button>
-  );
-  const canSubmit = selectedIds.length > 0;
-
-  return (
-    <div onMouseDown={onClose} style={{ position: "fixed", inset: 0, zIndex: 4000, background: "rgba(15,23,42,0.55)", display: "grid", placeItems: "center", padding: 16, overflowY: "auto" }}>
-      <div onMouseDown={(e) => e.stopPropagation()} style={{ width: "min(680px, 100%)", background: "var(--surface, #fff)", borderRadius: 16, padding: "20px 24px", boxShadow: "0 26px 60px rgba(0,0,0,0.35)", maxHeight: "94vh", overflowY: "auto", display: "flex", flexDirection: "column" }}>
-        <div style={{ fontSize: 17, fontWeight: 900 }}>⚙ Prepare batch — {monthLabel(monthYm)}</div>
-        <div style={{ fontSize: 12, color: "var(--muted)", margin: "4px 0 14px" }}>Only employees not already in a batch this month are shown ({available.length} available).</div>
-
-        <div style={{ display: "flex", gap: 4, padding: 4, borderRadius: 10, background: "var(--bg)", border: "1px solid var(--border)", marginBottom: 12 }}>
-          {modeBtn("everyone", "Everyone")}
-          {modeBtn("organization", "🏢 By organization")}
-          {modeBtn("employees", "Pick employees")}
-        </div>
-
-        {mode === "organization" && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 12 }}>
-            {orgTree.length === 0 && <span style={{ fontSize: 12.5, color: "var(--muted)" }}>Nobody left to prepare this month.</span>}
-            {orgTree.map(({ org, total, desigs }) => {
-              const keys = desigs.map(([d]) => pairKey(org, d));
-              const allOn = keys.every((k) => selKeys.has(k));
-              const someOn = keys.some((k) => selKeys.has(k));
-              const open = isOpen(`o:${org}`);
-              return (
-                <div key={org} style={{ border: "1px solid var(--border)", borderRadius: 10, overflow: "hidden" }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "9px 12px", background: "var(--bg)", color: "var(--text)", borderLeft: "3px solid var(--gold-dark)", borderBottom: "1px solid var(--border)" }}>
-                    <button type="button" onClick={() => toggle(`o:${org}`)} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--gold-dark)" }}><span style={caret(open, "var(--gold-dark)")}>▶</span></button>
-                    <label style={{ display: "flex", alignItems: "center", gap: 7, cursor: "pointer", fontWeight: 900, fontSize: 12.5, letterSpacing: "0.03em" }}>
-                      <input type="checkbox" checked={allOn} ref={(el) => { if (el) el.indeterminate = someOn && !allOn; }} onChange={() => toggleOrgAll(org, desigs)} />
-                      {org === NO_ORG ? "(No organization)" : org}
-                    </label>
-                    <span style={{ marginLeft: "auto", fontSize: 11, fontWeight: 700, color: "var(--muted)" }}>{total}</span>
-                  </div>
-                  {open && (
-                    <div style={{ padding: "6px 12px 10px 34px", display: "flex", flexDirection: "column", gap: 3 }}>
-                      {desigs.map(([d, n]) => {
-                        const k = pairKey(org, d);
-                        return (
-                          <label key={d} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, padding: "3px 0", cursor: "pointer" }}>
-                            <input type="checkbox" checked={selKeys.has(k)} onChange={() => toggleKey(k)} />
-                            <DesigChip name={d === NO_DESIG ? null : d} size="sm" />
-                            <span style={{ marginLeft: "auto", fontSize: 11, color: "var(--muted)" }}>{n}</span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        {mode === "employees" && (
-          <div style={{ border: "1px solid var(--border)", borderRadius: 10, marginBottom: 12, overflow: "hidden" }}>
-            <input value={empQ} onChange={(e) => setEmpQ(e.target.value)} placeholder="Search employees…" style={{ ...inp, border: "none", borderBottom: "1px solid var(--border)", borderRadius: 0 }} />
-            <div style={{ maxHeight: 260, overflowY: "auto", padding: "6px 10px" }}>
-              {empList.map((e) => (
-                <label key={e.id} style={{ display: "flex", gap: 8, alignItems: "center", padding: "5px 0", fontSize: 12.5, cursor: "pointer" }}>
-                  <input type="checkbox" checked={pickedIds.has(e.id)} onChange={() => setPickedIds((p) => { const n = new Set(p); n.has(e.id) ? n.delete(e.id) : n.add(e.id); return n; })} />
-                  <span style={{ fontWeight: 700 }}>{e.name}</span>
-                  <DesigChip name={e.designation} size="sm" />
-                  {e.organization && <span style={{ fontSize: 10.5, color: "var(--muted)" }}>· {e.organization}</span>}
-                </label>
-              ))}
-              {empList.length === 0 && <div style={{ fontSize: 12.5, color: "var(--muted)", padding: "6px 0" }}>{available.length === 0 ? "Nobody left to prepare this month." : "No employee matches."}</div>}
-            </div>
-          </div>
-        )}
-
-        <div style={{ border: "1px solid var(--border)", borderRadius: 10, background: "var(--bg)", padding: "10px 13px", marginBottom: 14, fontSize: 12.5 }}>
-          <span style={{ fontWeight: 900, color: selectedIds.length > 0 ? "#15803d" : "var(--muted)" }}>{selectedIds.length}</span> employee{selectedIds.length === 1 ? "" : "s"} will be in this batch.
-        </div>
-
-        <form action={prepareSalaryBatchAction} style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}>
-          <input type="hidden" name="month" value={monthYm} />
-          <input type="hidden" name="scope_kind" value="employees" />
-          <input type="hidden" name="scope_values" value={JSON.stringify(selectedIds)} />
-          <ReturnCtx monthYm={monthYm} page="pay" />
-          <FormPending label="Preparing batch…" />
-          <button type="button" onClick={onClose} style={btnGhost}>Cancel</button>
-          <button type="submit" disabled={!canSubmit} style={{ ...btnPrimary, opacity: canSubmit ? 1 : 0.5, cursor: canSubmit ? "pointer" : "not-allowed" }}>⚙ Prepare {selectedIds.length} employee{selectedIds.length === 1 ? "" : "s"}</button>
-        </form>
-      </div>
-    </div>
-  );
-}
-
 /** PF-register download (xlsx) with a designation picker. */
-function PfExportControl({ monthYm, rows }: { monthYm: string; rows: SalaryPaymentRow[] }) {
+export function PfExportControl({ monthYm, rows }: { monthYm: string; rows: SalaryPaymentRow[] }) {
   const desigs = useMemo(() => [...new Set(rows.map((r) => (r.designation ?? "").trim() || NO_DESIG))].sort((a, b) => a.localeCompare(b)), [rows]);
   const [open, setOpen] = useState(false);
   const [sel, setSel] = useState<Set<string> | null>(null);
@@ -693,7 +205,7 @@ function PfExportControl({ monthYm, rows }: { monthYm: string; rows: SalaryPayme
   const toggle = (d: string) => setSel((prev) => { const n = new Set(prev ?? desigs); n.has(d) ? n.delete(d) : n.add(d); return n; });
   return (
     <span style={{ position: "relative", display: "inline-block" }}>
-      <button type="button" disabled={disabled} onClick={() => setOpen((o) => !o)} title="Monthly Salary & PF register (Excel)." style={{ ...btnGhost, fontWeight: 800, color: disabled ? "var(--muted)" : "#6b4652", opacity: disabled ? 0.6 : 1, cursor: disabled ? "not-allowed" : "pointer" }}>⬇ PF register ▾</button>
+      <button type="button" disabled={disabled} onClick={() => setOpen((o) => !o)} title="Monthly Salary & PF register (Excel)." style={btnGhost}>PF register ▾</button>
       {open && !disabled && (
         <>
           <span onClick={() => setOpen(false)} style={{ position: "fixed", inset: 0, zIndex: 50 }} />
@@ -722,7 +234,7 @@ function PfExportControl({ monthYm, rows }: { monthYm: string; rows: SalaryPayme
 
 /** Register of Wages (Form 11) download — of the month's PAID employees, for
  *  Everyone / chosen organizations / chosen designations. */
-function RegisterExportControl({ monthYm, rows }: { monthYm: string; rows: SalaryPaymentRow[] }) {
+export function RegisterExportControl({ monthYm, rows }: { monthYm: string; rows: SalaryPaymentRow[] }) {
   const paid = useMemo(() => rows.filter((r) => r.status === "paid"), [rows]);
   const orgs = useMemo(() => [...new Set(paid.map((r) => (r.organization ?? "").trim() || NO_ORG))].sort(compareUnits), [paid]);
   const desigs = useMemo(() => [...new Set(paid.map((r) => (r.designation ?? "").trim() || NO_DESIG))].sort((a, b) => a.localeCompare(b)), [paid]);
@@ -741,7 +253,7 @@ function RegisterExportControl({ monthYm, rows }: { monthYm: string; rows: Salar
 
   return (
     <span style={{ position: "relative", display: "inline-block" }}>
-      <button type="button" disabled={disabled} onClick={() => setOpen((o) => !o)} title={disabled ? "Mark a batch paid first — the register is of paid wages." : "Register of Wages (Form 11) — Excel template of paid employees."} style={{ ...btnGhost, fontWeight: 800, color: disabled ? "var(--muted)" : "var(--gold-dark)", opacity: disabled ? 0.6 : 1, cursor: disabled ? "not-allowed" : "pointer" }}>📋 Register (Form 11) ▾</button>
+      <button type="button" disabled={disabled} onClick={() => setOpen((o) => !o)} title={disabled ? "Mark a batch paid first — the register is of paid wages." : "Register of Wages (Form 11) — Excel template of paid employees."} style={btnGhost}>Wage register (Form 11) ▾</button>
       {open && !disabled && (
         <>
           <span onClick={() => setOpen(false)} style={{ position: "fixed", inset: 0, zIndex: 50 }} />
@@ -781,46 +293,43 @@ function RegisterExportControl({ monthYm, rows }: { monthYm: string; rows: Salar
 /* ═══════════════════ ✅ BATCH APPROVAL VIEW (owner) ═══════════════════ */
 
 export function SalaryApprovalsView({ batches, toast }: { batches: PendingBatch[]; toast?: string }) {
-  const [confirmReject, setConfirmReject] = useState<string | null>(null);
+  const [reject, setReject] = useState<PendingBatch | null>(null);
+  const [busy, startBusy] = useTransition();
+  const run = (action: (fd: FormData) => Promise<void>, id: string) => {
+    const fd = new FormData();
+    fd.set("batch_id", id); fd.set("return_page", "approvals");
+    startBusy(async () => { await action(fd); });
+  };
   return (
     <div>
-      <Hero icon="✅" title="Batch approval" subtitle="Salary batches waiting for your sign-off. Approve to unlock the HDFC bank CSV, or reject to drop the whole batch." toast={toast} />
+      <SalaryStyles />
+      <FinanceLoadingOverlay show={busy} label="One moment…" />
+      <Hero icon="" title="Batch approval" subtitle="Open a batch to see the people in it. The bank file can be downloaded only after you approve." toast={toast} />
       {batches.length === 0 ? (
-        <Empty>No batches waiting for approval — all clear. 🎉</Empty>
+        <Empty>Nothing is waiting for your approval.</Empty>
       ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+        <div className="sl-list">
           {batches.map((b) => (
-            <div key={b.id} style={{ border: "1px solid var(--border)", borderLeft: "4px solid #b45309", borderRadius: 12, background: "var(--surface)", boxShadow: "var(--shadow)", padding: "14px 16px", display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-              <div>
-                <div style={{ fontSize: 14.5, fontWeight: 900 }}>🗂 {b.label}</div>
-                <div style={{ fontSize: 11.5, color: "var(--muted)", fontWeight: 700 }}>{monthLabel(b.month)} · {b.employees} employee{b.employees === 1 ? "" : "s"} · created {dayShort(b.createdAt)}</div>
-              </div>
-              <span style={{ marginLeft: "auto", fontFamily: "ui-monospace, monospace", fontWeight: 900, fontSize: 15 }}>{inr(b.net)}</span>
-              <span style={{ display: "inline-flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                {confirmReject === b.id ? (
-                  <>
-                    <span style={{ fontSize: 12, fontWeight: 700, color: "#b91c1c" }}>Drop this whole batch?</span>
-                    <form action={dropSalaryBatchAction} style={{ display: "inline" }}>
-                      <input type="hidden" name="batch_id" value={b.id} />
-                      <input type="hidden" name="return_page" value="approvals" />
-                      <FormPending label="Dropping…" />
-                      <button type="submit" style={{ ...btnGhost, color: "#fff", background: "#b91c1c", border: "none" }}>Yes, drop</button>
-                    </form>
-                    <button type="button" onClick={() => setConfirmReject(null)} style={btnGhost}>No</button>
-                  </>
-                ) : (
-                  <button type="button" onClick={() => setConfirmReject(b.id)} style={{ ...btnGhost, color: "#b91c1c" }}>🗑 Reject</button>
-                )}
-                <form action={approveSalaryBatchAction} style={{ display: "inline" }}>
-                  <input type="hidden" name="batch_id" value={b.id} />
-                  <input type="hidden" name="return_page" value="approvals" />
-                  <FormPending label="Approving…" />
-                  <button type="submit" style={{ ...btnPrimary, background: "#15803d" }}>✓ Approve</button>
-                </form>
+            <div key={b.id} className="sl-row" style={{ flexWrap: "wrap" }}>
+              <span className="sl-row-name">
+                {b.label}
+                <small style={{ display: "block", fontSize: 12.5, fontWeight: 500, color: "var(--muted)" }}>{monthLabel(b.month)} · {b.employees} employee{b.employees === 1 ? "" : "s"} · made {dayShort(b.createdAt)}</small>
+                {b.noDays > 0 && <small className="sl-wait" style={{ display: "block", fontSize: 12.5 }}>Days not entered yet for {b.noDays}, so the total will go up</small>}
+              </span>
+              <span className="sl-row-amt">{inr(b.net)}</span>
+              <span style={{ display: "inline-flex", gap: 8, flexWrap: "wrap" }}>
+                <Link href={`/salary/pay?month=${b.month}&batch=${b.id}`} style={{ ...btnGhost, textDecoration: "none" }}>Open</Link>
+                <button type="button" onClick={() => setReject(b)} style={{ ...btnGhost, color: "#b91c1c" }}>Reject</button>
+                <button type="button" onClick={() => run(approveSalaryBatchAction, b.id)} style={btnPrimary}>Approve</button>
               </span>
             </div>
           ))}
         </div>
+      )}
+      {reject && (
+        <Confirm title={`Reject ${reject.label}?`} yes="Reject and delete" danger onClose={() => setReject(null)} onYes={() => { setReject(null); run(dropSalaryBatchAction, reject.id); }}>
+          <p>The batch and the days entered in it are deleted. The employees themselves stay.</p>
+        </Confirm>
       )}
     </div>
   );
@@ -832,7 +341,7 @@ export function RecordsView({ employees, paidRows, toast }: { employees: SalaryE
   const [section, setSection] = useState<"paid" | "pf" | "esi">("paid");
   return (
     <div>
-      <Hero icon="📊" title="Records" subtitle="Everything from paid months — salary paid, PF deducted and ESI deducted." toast={toast} />
+      <Hero icon="" title="Records" subtitle="Everything from paid months — salary paid, PF deducted and ESI deducted." toast={toast} />
       <div style={{ display: "inline-flex", gap: 2, padding: 3, borderRadius: 9, background: "var(--bg)", border: "1px solid var(--border)", marginBottom: 18, flexWrap: "wrap" }}>
         <button type="button" onClick={() => setSection("paid")} style={segStyle(section === "paid")}>📊 Salary paid</button>
         <button type="button" onClick={() => setSection("pf")} style={segStyle(section === "pf")}>🏛 PF record</button>
@@ -1156,118 +665,6 @@ export function EmployeeModal({ emp, startUnit = "", startDesig = "", organizati
             <button type="submit" disabled={!canSave} style={{ ...btnPrimary, opacity: canSave ? 1 : 0.5, cursor: canSave ? "pointer" : "not-allowed" }}>{emp ? "✓ Save employee" : "＋ Add employee"}</button>
           </div>
         </form>
-      </div>
-    </div>
-  );
-}
-
-function RowModal({ row, monthYm, onClose }: { row: SalaryPaymentRow; monthYm: string; onClose: () => void }) {
-  const byAttendance = row.salaryType === "variable";
-  const days = daysInSalaryMonth(monthYm);
-  const [attendance, setAttendance] = useState(row.attendanceDays != null ? String(row.attendanceDays) : "");
-  const [otHours, setOtHours] = useState(row.otHours != null ? String(row.otHours) : "");
-  const [otRate, setOtRate] = useState(row.otHours && row.otAmount && Number(row.otHours) > 0 ? String(Math.round((row.otAmount / row.otHours) * 100) / 100) : "");
-  const [advance, setAdvance] = useState(String(row.advance || ""));
-  const [ded, setDed] = useState(String(row.otherDeduction || ""));
-  const [add, setAdd] = useState(String(row.addition || ""));
-  const [confirmRemove, setConfirmRemove] = useState(false);
-  const n = (s: string) => Number(s.replace(/,/g, "")) || 0;
-  const attendanceNum = attendance.trim() === "" ? null : n(attendance);
-  const gross = earnedSalary({ monthlySalary: row.monthlySalary, dailySalary: row.dailySalary, salaryType: row.salaryType, attendanceDays: attendanceNum, monthKey: monthYm });
-  const pf = computePf(gross, row.pfPercent, row.pfEnabled);
-  const esi = computeEsi(gross, row.esiPercent, row.esiEnabled);
-  const tds = computeTds(gross, row.tdsPercent, row.tdsEnabled);
-  const otAmount = Math.round(n(otHours) * n(otRate) * 100) / 100;
-  const net = Math.round((gross - pf - esi - tds + otAmount - n(advance) - n(ded) + n(add)) * 100) / 100;
-  const readBox: React.CSSProperties = { ...inp, background: "var(--surface)", fontFamily: "ui-monospace, monospace", fontWeight: 800, display: "flex", alignItems: "center", minHeight: 38 };
-  const dailyRate = byAttendance && row.dailySalary ? row.dailySalary : null;
-  return (
-    <div onMouseDown={onClose} style={{ position: "fixed", inset: 0, zIndex: 4000, background: "rgba(15,23,42,0.55)", display: "grid", placeItems: "center", padding: 16, overflowY: "auto" }}>
-      <div onMouseDown={(e) => e.stopPropagation()} style={{ width: "min(600px, 100%)", background: "var(--surface, #fff)", borderRadius: 16, padding: "20px 24px", boxShadow: "0 26px 60px rgba(0,0,0,0.35)", maxHeight: "94vh", overflowY: "auto" }}>
-        <div style={{ fontSize: 16, fontWeight: 900, marginBottom: 2 }}>✎ {row.employeeName}
-          {byAttendance ? <span style={{ fontSize: 11, fontWeight: 800, color: "#b45309", marginLeft: 8 }}>⏱ BY ATTENDANCE</span> : <span style={{ fontSize: 11, fontWeight: 800, color: "var(--muted)", marginLeft: 8 }}>FIXED</span>}
-        </div>
-        <div style={{ fontSize: 11.5, color: "var(--muted)", marginBottom: 14 }}>
-          {byAttendance ? (dailyRate ? `${inr(dailyRate)}/day × days present. Enter attendance; net recalculates live.` : `${inr(row.monthlySalary)}/month prorated by days present (no daily rate set yet).`) : "Fixed salary — full amount whatever the attendance. Adjust with OT / advance / deduction / addition."}
-        </div>
-        <form action={updateSalaryPaymentAction}>
-          <input type="hidden" name="id" value={row.id} />
-          <ReturnCtx monthYm={monthYm} page="pay" />
-          <FormPending label="Saving row…" />
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-            <div>
-              <span style={lbl}>Earned salary (₹)</span>
-              <div style={readBox}>{inr(gross)}</div>
-              <span style={{ fontSize: 10, color: "var(--muted)", display: "block", marginTop: 3 }}>{byAttendance ? (attendanceNum == null ? "enter attendance →" : dailyRate ? `${inr(dailyRate)} × ${attendanceNum} days` : `${inr(row.monthlySalary)} × ${attendanceNum}⁄${days}`) : "full fixed salary"}</span>
-            </div>
-            <label><span style={lbl}>Attendance days{byAttendance ? " *" : ""}</span><input name="attendance_days" inputMode="decimal" value={attendance} onChange={(e) => setAttendance(e.target.value)} placeholder={byAttendance ? "days present" : "info only"} style={inp} /></label>
-            <div>
-              <span style={lbl}>PF − (₹)</span>
-              <div style={readBox}>{inr(pf)}</div>
-              <span style={{ fontSize: 10, color: "var(--muted)", display: "block", marginTop: 3 }}>{row.pfEnabled ? `${row.pfPercent}% of min(earned, ${inr(PF_WAGE_CEILING)})` : "PF not applicable"}</span>
-            </div>
-            <div>
-              <span style={lbl}>ESI − (₹)</span>
-              <div style={readBox}>{inr(esi)}</div>
-              <span style={{ fontSize: 10, color: "var(--muted)", display: "block", marginTop: 3 }}>{row.esiEnabled ? `${row.esiPercent}% of earned` : "ESI not applicable"}</span>
-            </div>
-            <div>
-              <span style={lbl}>TDS − (₹)</span>
-              <div style={readBox}>{inr(tds)}</div>
-              <span style={{ fontSize: 10, color: "var(--muted)", display: "block", marginTop: 3 }}>{row.tdsEnabled ? `${row.tdsPercent}% of earned` : "TDS not applicable"}</span>
-            </div>
-            <label><span style={lbl}>OT hours</span><input name="ot_hours" inputMode="decimal" value={otHours} onChange={(e) => setOtHours(e.target.value)} placeholder="total OT hours" style={inp} /></label>
-            <label><span style={lbl}>OT rate / hour (₹)</span><input name="ot_rate" inputMode="decimal" value={otRate} onChange={(e) => setOtRate(e.target.value)} placeholder="₹ per OT hour" style={inp} /></label>
-            <div>
-              <span style={lbl}>OT amount + (₹)</span>
-              <div style={readBox}>{inr(otAmount)}</div>
-              <input type="hidden" name="ot_amount" value={otAmount} />
-              <span style={{ fontSize: 10, color: "var(--muted)", display: "block", marginTop: 3 }}>{n(otHours) > 0 && n(otRate) > 0 ? `${n(otHours)} hr × ₹${n(otRate)}/hr` : "hours × rate"}</span>
-            </div>
-            <label><span style={lbl}>Advance − (₹)</span><input name="advance" inputMode="decimal" value={advance} onChange={(e) => setAdvance(e.target.value)} style={inp} /></label>
-            <label><span style={lbl}>Other deduction − (₹)</span><input name="other_deduction" inputMode="decimal" value={ded} onChange={(e) => setDed(e.target.value)} style={inp} /></label>
-            <label><span style={lbl}>Addition / bonus + (₹)</span><input name="addition" inputMode="decimal" value={add} onChange={(e) => setAdd(e.target.value)} style={inp} /></label>
-          </div>
-          <label style={{ display: "block", marginTop: 12 }}><span style={lbl}>Remarks (shown on PF register)</span><input name="remarks" defaultValue={row.remarks ?? ""} placeholder="e.g. joined mid-month, 2 days LOP" style={inp} /></label>
-          <label style={{ display: "block", marginTop: 12 }}><span style={lbl}>Note (internal)</span><input name="note" defaultValue={row.note ?? ""} placeholder="e.g. 3 days advance adjusted" style={inp} /></label>
-          <div style={{ marginTop: 14, padding: "10px 14px", borderRadius: 10, background: "rgba(22,101,52,0.07)", border: "1px solid rgba(22,101,52,0.25)", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <span style={{ fontSize: 11.5, fontWeight: 800, textTransform: "uppercase", color: "#15803d" }}>Net pay</span>
-            <span style={{ fontFamily: "ui-monospace, monospace", fontWeight: 800, fontSize: 18, color: "#15803d" }}>{inr(net)}</span>
-          </div>
-          <div style={{ fontSize: 10.5, color: "var(--muted)", marginTop: 6, textAlign: "right" }}>Earned − PF − ESI − TDS + OT − Advance − Deduction + Addition</div>
-          <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, marginTop: 16 }}>
-            <button type="button" onClick={onClose} style={btnGhost}>Cancel</button>
-            <button type="submit" style={btnPrimary}>✓ Save row</button>
-          </div>
-        </form>
-        {row.status === "draft" && (
-          <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 12, paddingTop: 12, borderTop: "1px dashed var(--border)" }}>
-            {confirmRemove ? (
-              <>
-                <span style={{ fontSize: 12, fontWeight: 700, color: "#b91c1c" }}>Remove {row.employeeName} from this batch?</span>
-                <form action={removeSalaryPaymentAction} style={{ display: "inline" }}>
-                  <input type="hidden" name="id" value={row.id} />
-                  <ReturnCtx monthYm={monthYm} page="pay" />
-                  <FormPending label="Removing…" />
-                  <button type="submit" style={{ ...btnGhost, padding: "6px 12px", color: "#fff", background: "#b91c1c", border: "none" }}>Yes, remove</button>
-                </form>
-                <button type="button" onClick={() => setConfirmRemove(false)} style={{ ...btnGhost, padding: "6px 12px" }}>No</button>
-              </>
-            ) : (
-              <button type="button" onClick={() => setConfirmRemove(true)} style={{ ...btnGhost, color: "#b91c1c" }}>✕ Remove from this batch</button>
-            )}
-          </div>
-        )}
-        {row.status === "paid" && (
-          <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 12, paddingTop: 12, borderTop: "1px dashed var(--border)" }}>
-            <form action={unmarkSalaryPaymentPaidAction} style={{ display: "inline" }}>
-              <input type="hidden" name="id" value={row.id} />
-              <ReturnCtx monthYm={monthYm} page="pay" />
-              <FormPending label="Reverting…" />
-              <button type="submit" title="Owner only — move back to draft" style={btnGhost}>↩ Un-mark paid (owner)</button>
-            </form>
-          </div>
-        )}
       </div>
     </div>
   );

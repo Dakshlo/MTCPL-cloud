@@ -19,8 +19,7 @@ export default async function RecordsPage({ searchParams }: { searchParams: Prom
   const sp = await searchParams;
   const admin = createAdminSupabaseClient();
 
-  const { employees, needsMigration, needs193 } = await loadEmployees(admin);
-  const paidRows = needsMigration ? [] : await loadPaidRows(admin);
+  const [{ employees, needsMigration, needs193 }, paidRows] = await Promise.all([loadEmployees(admin), loadPaidRows(admin)]);
 
   return (
     <section className="page-card">

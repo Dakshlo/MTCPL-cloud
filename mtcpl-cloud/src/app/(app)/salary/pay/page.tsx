@@ -1,15 +1,15 @@
 /**
  * Employees department — Pay salary page (monthly batches → HDFC CSV → paid).
  * Mig 189 + 193 + 194. ?month=YYYY-MM picks the working month (default: current
- * IST month).
+ * IST month); &batch=… opens one batch, which the client does without a trip.
  */
 
 import { redirect } from "next/navigation";
 import { requireAuth } from "@/lib/auth";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { canUseSalary } from "@/lib/salary-permissions";
-import { loadEmployees, loadMonthRows, loadBatches } from "../_data";
-import { PayMonthView } from "../salary-client";
+import { loadPayMonth } from "../_data";
+import { PayView } from "../pay-view";
 import { MigrationBanner } from "../_migration-banner";
 
 export const dynamic = "force-dynamic";
@@ -29,14 +29,12 @@ export default async function PaySalaryPage({ searchParams }: { searchParams: Pr
   const monthYm = /^\d{4}-\d{2}$/.test(sp.month ?? "") ? (sp.month as string) : fallback;
   const monthKey = `${monthYm}-01`;
 
-  const { employees, needsMigration, needs193: e193 } = await loadEmployees(admin);
-  const monthRows = needsMigration ? [] : await loadMonthRows(admin, monthKey, employees);
-  const { batches, needs193: b193, needs198 } = needsMigration ? { batches: [], needs193: false, needs198: false } : await loadBatches(admin, monthKey);
+  const { employees, monthRows, batches, needsMigration, needs193, needs198 } = await loadPayMonth(admin, monthKey);
 
   return (
     <section className="page-card">
-      <MigrationBanner needsMigration={needsMigration} needs193={e193 || b193} needs198={needs198} />
-      <PayMonthView
+      <MigrationBanner needsMigration={needsMigration} needs193={needs193} needs198={needs198} />
+      <PayView
         employees={employees}
         monthYm={monthYm}
         monthRows={monthRows}
