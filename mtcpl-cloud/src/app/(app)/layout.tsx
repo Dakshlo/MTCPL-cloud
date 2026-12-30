@@ -53,6 +53,7 @@ import {
   type Department,
 } from "@/lib/departments";
 import { getProfilesMap } from "@/lib/profiles";
+import { getWaTrouble } from "@/lib/wa-health";
 import { SystemDownScreen } from "@/components/system-down-screen";
 import { DEV_BYPASS_COOKIE } from "@/lib/dev-bypass";
 import { disableDevMaintenanceBypassAction } from "@/app/(app)/settings/system-status-actions";
@@ -633,6 +634,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
     salaryApprovalBadge,
     templeCancelAlert,
     diaryBadge,
+    waTrouble,
     templeCodeRowsRes,
   ] = await loadNavBadges();
 
@@ -659,6 +661,8 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
     fetchSalaryApprovalBadge(),
     fetchTempleCancelAlert(),
     fetchDiaryBadge(),
+    // WhatsApp refusing messages: a red line for owners and the developer.
+    profile.role === "owner" || profile.role === "developer" ? getWaTrouble() : null,
     // Tablet keyboard quick-chips — every active temple's code, so the chips
     // show on EVERY field the keyboard attaches to (not just the few with
     // data-temple-codes). Cheap select; deduped + uppercased.
@@ -854,6 +858,18 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
                 Exit override
               </button>
             </form>
+          </div>
+        )}
+        {waTrouble && (
+          <div className="wa-trouble" role="alert">
+            <span>
+              <strong>WhatsApp messages are not going out</strong> since{" "}
+              {new Date(waTrouble.since).toLocaleString("en-IN", {
+                timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit",
+              })}
+              . {waTrouble.reason}
+            </span>
+            <Link href="/accounts/missed-vouchers">See missed vouchers</Link>
           </div>
         )}
         <div className="topbar">

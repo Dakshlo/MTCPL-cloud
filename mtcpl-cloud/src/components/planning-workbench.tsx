@@ -1,7 +1,8 @@
 "use client";
 
-import { useState, useRef, useEffect, useId } from "react";
-import { BlockMiniPreview, SlabMiniPreview } from "@/components/stone-previews";
+import { useState, useRef, useEffect, useId, useTransition } from "react";
+import { useRouter } from "next/navigation";
+import { BlocksPicker, PickerStyles, SlabsPicker } from "@/components/planning-pickers";
 import { getStonePalette } from "@/lib/stone-utils";
 import type { StoneTypeDef } from "@/lib/stone-utils";
 import type {
@@ -691,14 +692,20 @@ export function PlanningWorkbench({
     () => new Set(allUsableBlocks.filter((b) => facilityOfYard(b.yard) === "mtcpl").map((b) => b.id)),
   );
   const [selectedSlabIds, setSelectedSlabIds] = useState<Set<string>>(() => new Set(openSlabs.map((s) => s.id)));
-  // Hide the long block list once there are enough blocks that scrolling
-  // past them just to reach "Generate Plan" becomes a chore. The header
-  // shows a toggle so the user can re-expand any time. Default-collapsed
-  // when >20 blocks; small inventories stay expanded so nothing changes
-  // for the common case.
-  const [showBlockList, setShowBlockList] = useState<boolean>(
-    () => allUsableBlocks.length <= 20,
-  );
+  // What a plan would really use. The sets can also hold blocks of a yard
+  // that has since been turned off, so count what is usable, not the set.
+  const tickedBlocks = usableBlocks.filter((b) => selectedBlockIds.has(b.id)).length;
+  const tickedSlabs = openSlabs.filter((s) => selectedSlabIds.has(s.id)).length;
+
+  // A slab found by search but never sent here: put it in the address, which
+  // is what decides the list, and tick it. Everything else ticked stays.
+  const router = useRouter();
+  const [addingSlab, startAdding] = useTransition();
+  function addSlabToPlan(id: string) {
+    setSelectedSlabIds((prev) => new Set([...prev, id]));
+    const list = [...openSlabs.map((s) => s.id), id].map(encodeURIComponent).join(",");
+    startAdding(() => router.replace(`/planning?slabs=${list}`, { scroll: false }));
+  }
 
   function pickFacility(f: Facility) {
     if (f === facility) return;
@@ -723,38 +730,6 @@ export function PlanningWorkbench({
     setFitFillError(null);
     // Slabs from one facility's inventory don't apply to the other.
     setExtraSlabIds(new Set());
-  }
-
-  function toggleYard(y: number) {
-    setSelectedYards((prev) => {
-      const next = new Set(prev);
-      if (next.has(y)) next.delete(y);
-      else next.add(y);
-      return next;
-    });
-  }
-
-  const slabsByTemple = openSlabs.reduce<Record<string, SlabRow[]>>((acc, slab) => {
-    if (!acc[slab.temple]) acc[slab.temple] = [];
-    acc[slab.temple].push(slab);
-    return acc;
-  }, {});
-  const templeKeys = Object.keys(slabsByTemple).sort();
-
-  function toggleBlock(id: string) {
-    setSelectedBlockIds((prev) => {
-      const next = new Set(prev);
-      next.has(id) ? next.delete(id) : next.add(id);
-      return next;
-    });
-  }
-
-  function toggleSlab(id: string) {
-    setSelectedSlabIds((prev) => {
-      const next = new Set(prev);
-      next.has(id) ? next.delete(id) : next.add(id);
-      return next;
-    });
   }
 
   function generatePlan() {
@@ -1168,262 +1143,56 @@ export function PlanningWorkbench({
 
   return (
     <>
-      <section className="page-card">
-        <div className="topbar" style={{ marginBottom: 0 }}>
-          <div>
-            <h1>3D Cut Planning</h1>
-            <p className="muted">
-              Review stock blocks and required slabs below, then generate a multilayer 3D cut plan.
-            </p>
-          </div>
-        </div>
-      </section>
+      <PickerStyles />
+      <header className="pk-page">
+        <h1>3D Cut Planning</h1>
+        <p>Tick the blocks you can cut and the slabs you need, then make the plan.</p>
+      </header>
 
       <div className="planning-two-col">
-        <section className="page-card">
-          <div className="section-heading" style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
-            <div>
-              <h2 style={{ margin: 0 }}>Stock Blocks ({usableBlocks.length})</h2>
-              <p className="muted">Available and reserved blocks for cutting</p>
-            </div>
-            {/* Hide/show button — collapses just the long list of cards
-                so users with 100+ blocks can still reach the controls
-                + Generate Plan button without endless scrolling. */}
-            <button
-              type="button"
-              onClick={() => setShowBlockList((v) => !v)}
-              className="ghost-button"
-              style={{ fontSize: 12, padding: "6px 12px", whiteSpace: "nowrap" }}
-              aria-expanded={showBlockList}
-            >
-              {showBlockList ? "▴ Hide list" : `▾ Show list (${usableBlocks.length})`}
-            </button>
-          </div>
-          {/* Facility selector — hard split between MTCPL and RIICO sites.
-              Switching wipes block selection so a plan can never mix sites. */}
-          <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 8, flexWrap: "wrap" }}>
-            <span style={{ fontSize: 11, color: "var(--muted)", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.05em" }}>
-              Facility:
-            </span>
-            {FACILITIES.map(f => {
-              const isActive = facility === f;
-              return (
-                <button
-                  key={f}
-                  type="button"
-                  onClick={() => pickFacility(f)}
-                  style={{
-                    fontSize: 12,
-                    fontWeight: 700,
-                    padding: "5px 14px",
-                    borderRadius: 6,
-                    border: `1.5px solid ${isActive ? "var(--gold)" : "var(--border)"}`,
-                    background: isActive ? "var(--gold)" : "var(--bg)",
-                    color: isActive ? "#fff" : "var(--muted)",
-                    cursor: "pointer",
-                    letterSpacing: "0.04em",
-                  }}
-                >
-                  {facilityLabel(f)}
-                </button>
-              );
-            })}
-            <span style={{ fontSize: 10, color: "var(--muted)", fontStyle: "italic" }}>
-              (can't mix — different physical sites)
-            </span>
-          </div>
-
-          {/* Yard checkboxes — scoped to active facility */}
-          <div style={{ display: "flex", gap: 6, marginBottom: 10, flexWrap: "wrap", alignItems: "center" }}>
-            <span style={{ fontSize: 11, color: "var(--muted)", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.05em", marginRight: 4 }}>
-              Yards:
-            </span>
-            {YARDS_BY_FACILITY[facility].map(y => {
-              const ticked = selectedYards.has(y);
-              return (
-                <button
-                  key={y}
-                  type="button"
-                  onClick={() => toggleYard(y)}
-                  style={{
-                    fontSize: 11, padding: "3px 10px", borderRadius: 20,
-                    border: `1px solid ${ticked ? "var(--gold-dark)" : "var(--border)"}`,
-                    background: ticked ? "rgba(184,115,51,0.15)" : "var(--bg)",
-                    color: ticked ? "var(--gold-dark)" : "var(--muted)",
-                    fontWeight: 600, cursor: "pointer",
-                    display: "inline-flex", alignItems: "center", gap: 5,
-                  }}
-                >
-                  <span style={{ fontSize: 10 }}>{ticked ? "✓" : "○"}</span>
-                  {yardLabel(y)}
-                </button>
-              );
-            })}
-            <button
-              type="button"
-              onClick={() => setSelectedYards(new Set(YARDS_BY_FACILITY[facility]))}
-              style={{ fontSize: 10, padding: "3px 8px", borderRadius: 10, border: "1px dashed var(--border)", background: "transparent", color: "var(--muted)", cursor: "pointer", marginLeft: 4 }}
-            >
-              All
-            </button>
-            <button
-              type="button"
-              onClick={() => setSelectedYards(new Set())}
-              style={{ fontSize: 10, padding: "3px 8px", borderRadius: 10, border: "1px dashed var(--border)", background: "transparent", color: "var(--muted)", cursor: "pointer" }}
-            >
-              None
-            </button>
-          </div>
-
-          <div className="plan-select-row" style={{ marginBottom: 8 }}>
-            <button className="ghost-button" style={{ fontSize: 12, padding: "2px 10px" }} type="button" onClick={() => setSelectedBlockIds(new Set(usableBlocks.map((b) => b.id)))}>Select All</button>
-            <button className="ghost-button" style={{ fontSize: 12, padding: "2px 10px" }} type="button" onClick={() => setSelectedBlockIds(new Set())}>Deselect All</button>
-          </div>
-          {!showBlockList && (
-            // Collapsed summary — keep the operator informed without
-            // forcing them to expand the list. Selection counter
-            // matches the toolbar at the bottom.
-            <div
-              className="banner"
-              style={{ marginTop: 4, fontSize: 12, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}
-            >
-              <span>
-                <strong>{selectedBlockIds.size}</strong> of <strong>{usableBlocks.length}</strong> blocks selected ·
-                list hidden to keep Generate Plan in reach.
-              </span>
-              <button
-                type="button"
-                onClick={() => setShowBlockList(true)}
-                className="ghost-button"
-                style={{ fontSize: 11, padding: "3px 10px" }}
-              >
-                Show list
-              </button>
-            </div>
-          )}
-          {showBlockList && (
-          <div className="records-stack" style={{ marginTop: 4 }}>
-            {usableBlocks.length === 0 ? (
-              <div className="banner">No usable blocks found.</div>
-            ) : usableBlocks.map((block) => (
-              <div className={`record-card compact-record plan-selectable${selectedBlockIds.has(block.id) ? "" : " plan-deselected"}`} key={block.id} onClick={() => toggleBlock(block.id)} style={{ cursor: "pointer" }}>
-                <div className="record-head">
-                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                    <input
-                      checked={selectedBlockIds.has(block.id)}
-                      className="plan-check"
-                      readOnly
-                      type="checkbox"
-                      onClick={(e) => { e.stopPropagation(); toggleBlock(block.id); }}
-                    />
-                    <BlockMiniPreview stone={block.stone} stoneTypes={stoneTypes} />
-                    <div>
-                      <div className="record-title-row">
-                        <strong>{block.id}</strong>
-                        <span className="role-pill">{block.category}</span>
-                        <span className="role-pill">{yardShortLabel(block.yard)}</span>
-                        {block.quality ? (
-                          <span className={`role-pill ${block.quality === "A" ? "badge-available" : "badge-reserved"}`}>
-                            Grade {block.quality}
-                          </span>
-                        ) : <span className="role-pill">Any Grade</span>}
-                      </div>
-                      <p className="muted">
-                        {block.stone} | {block.length_ft} × {block.width_ft} × {block.height_ft} in
-                      </p>
-                    </div>
-                  </div>
-                  <span className="role-pill">{block.status}</span>
-                </div>
-              </div>
-            ))}
-          </div>
-          )}
-        </section>
-
-        <section className="page-card">
-          <div className="section-heading">
-            <h2 style={{ margin: 0 }}>Required Slabs ({openSlabs.length})</h2>
-            <p className="muted">Sorted by temple</p>
-          </div>
-          <div className="plan-select-row" style={{ marginBottom: 8 }}>
-            <button className="ghost-button" style={{ fontSize: 12, padding: "2px 10px" }} type="button" onClick={() => setSelectedSlabIds(new Set(openSlabs.map((s) => s.id)))}>Select All</button>
-            <button className="ghost-button" style={{ fontSize: 12, padding: "2px 10px" }} type="button" onClick={() => setSelectedSlabIds(new Set())}>Deselect All</button>
-          </div>
-          {openSlabs.length === 0 ? (
-            <div className="banner" style={{ marginTop: 12 }}>No open slab requirements found. Add slabs in the Slabs section first.</div>
-          ) : templeKeys.length === 0 ? (
-            <div className="banner" style={{ marginTop: 12 }}>No open slab requirements found.</div>
-          ) : templeKeys.map((temple) => (
-            <div key={temple} style={{ marginTop: 14 }}>
-              <p className="muted" style={{ fontWeight: 600, marginBottom: 6 }}>{temple}</p>
-              <div className="records-stack">
-                {slabsByTemple[temple].map((slab) => (
-                  <div className={`record-card compact-record plan-selectable${selectedSlabIds.has(slab.id) ? "" : " plan-deselected"}`} key={slab.id} onClick={() => toggleSlab(slab.id)} style={{ cursor: "pointer", ...(slab.priority ? { borderLeft: "4px solid #DC2626", background: "rgba(220,38,38,0.10)" } : {}) }}>
-                    <div className="record-head">
-                      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                        <input
-                          checked={selectedSlabIds.has(slab.id)}
-                          className="plan-check"
-                          readOnly
-                          type="checkbox"
-                          onClick={(e) => { e.stopPropagation(); toggleSlab(slab.id); }}
-                        />
-                        <SlabMiniPreview accent={sclr(slab.id)} stone={slab.stone} stoneTypes={stoneTypes} />
-                        <div>
-                          <div className="record-title-row">
-                            <strong style={{ color: sclr(slab.id) }}>{slab.id}</strong>
-                            {slab.priority && <span style={{ fontSize: 10, fontWeight: 700, color: "#DC2626", background: "rgba(220,38,38,0.12)", padding: "1px 6px", borderRadius: 8 }}>⚡ Urgent</span>}
-                            {slab.stone ? <span className="role-pill">{slab.stone}</span> : null}
-                            {slab.quality ? (
-                              <span className={`role-pill ${slab.quality === "A" ? "badge-available" : "badge-reserved"}`}>
-                                Grade {slab.quality}
-                              </span>
-                            ) : <span className="role-pill">Any Grade</span>}
-                          </div>
-                          <p className="muted">
-                            {slab.label} | {slab.length_ft} × {slab.width_ft} × {slab.thickness_ft} in
-                          </p>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          ))}
-        </section>
+        <BlocksPicker
+          all={allUsableBlocks}
+          usable={usableBlocks}
+          ticked={selectedBlockIds}
+          setTicked={setSelectedBlockIds}
+          facility={facility}
+          onFacility={pickFacility}
+          yards={selectedYards}
+          setYards={setSelectedYards}
+          stoneTypes={stoneTypes}
+        />
+        <SlabsPicker
+          slabs={openSlabs}
+          others={aiAvailablePool}
+          ticked={selectedSlabIds}
+          setTicked={setSelectedSlabIds}
+          colour={sclr}
+          onAdd={addSlabToPlan}
+          adding={addingSlab}
+          stoneTypes={stoneTypes}
+        />
       </div>
 
-      <section className="page-card">
-        <div className="planning-toolbar">
-          <label className="stack">
-            <span>Blade Kerf</span>
-            <input
-              min="0.5"
-              step="0.5"
-              type="number"
-              value={kerfMm}
-              onChange={(event) => setKerfMm(Number(event.target.value) || 4)}
-            />
-          </label>
-          <span className="muted">mm</span>
-
-          <div className="banner">
-            <strong>{selectedBlockIds.size}</strong>/{usableBlocks.length} blocks · <strong>{selectedSlabIds.size}</strong>/{openSlabs.length} slabs selected · multilayer cuts, all 3 block orientations
-          </div>
-
-          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-            <button className="primary-button" onClick={generatePlan} type="button">
-              Generate 3D Cut Plan
-            </button>
-          </div>
-          {aiError && (
-            <div style={{ fontSize: 12, color: "#DC2626", marginTop: 4, padding: "6px 10px", background: "rgba(220,38,38,0.05)", borderRadius: 6 }}>
-              ⚠ {aiError}
-            </div>
-          )}
+      <section className="page-card pk-go">
+        <label className="pk-kerf">
+          Blade kerf
+          <input
+            min="0.5"
+            step="0.5"
+            type="number"
+            value={kerfMm}
+            onChange={(event) => setKerfMm(Number(event.target.value) || 4)}
+          />
+          mm
+        </label>
+        <div className="pk-sum">
+          {tickedBlocks === 0 ? <em>Tick at least one block.</em>
+            : tickedSlabs === 0 ? <em>Tick at least one slab.</em>
+            : <>Planning <b>{tickedSlabs}</b> {tickedSlabs === 1 ? "slab" : "slabs"} from <b>{tickedBlocks}</b> {tickedBlocks === 1 ? "block" : "blocks"}</>}
         </div>
+        <button className="primary-button" onClick={generatePlan} type="button" disabled={tickedBlocks === 0 || tickedSlabs === 0}>
+          Generate 3D Cut Plan
+        </button>
       </section>
 
       {/* ── 📐 Fit Blocks to Fill trigger ─────────────────────────────

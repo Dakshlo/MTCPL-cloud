@@ -1,7 +1,7 @@
 "use client";
 
 // Add / remove the mobile numbers that receive the daily WhatsApp
-// work-report (6 PM). Owner / developer only; persists immediately.
+// work-report (10 AM). Owner / developer only; persists immediately.
 
 import { useState, type CSSProperties } from "react";
 import { useRouter } from "next/navigation";
@@ -83,7 +83,7 @@ export function WaRecipientsEditor({ initial }: { initial: string[] }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       <p className="muted" style={{ fontSize: 13, margin: 0, lineHeight: 1.5 }}>
-        These numbers get the <strong>daily work-report PDF</strong> on WhatsApp every evening at 6 PM. Add or remove anyone here — changes apply to the next send.
+        These numbers get the <strong>daily work-report PDF</strong> on WhatsApp every day at 10 AM. Add or remove anyone here — changes apply to the next send.
       </p>
 
       {numbers.length === 0 ? (
@@ -124,7 +124,7 @@ export function WaRecipientsEditor({ initial }: { initial: string[] }) {
       {/* Preview / send-test — moved here from the Dashboard. */}
       <div style={{ borderTop: "1px solid var(--border)", paddingTop: 12, marginTop: 2, display: "flex", flexDirection: "column", gap: 10 }}>
         <p className="muted" style={{ fontSize: 12.5, margin: 0, lineHeight: 1.5 }}>
-          The report auto-sends every evening at <strong>6 PM</strong>. Preview the PDF with today&apos;s data (nothing is sent), send a copy to your own number only, or send a test to every number above.
+          The report is sent by itself every day at <strong>10 AM</strong>. Preview the PDF with today&apos;s data (nothing is sent), send a copy to your own number only, or send a test to every number above.
         </p>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           <a href="/api/whatsapp-report/preview" target="_blank" rel="noopener noreferrer" style={{ padding: "9px 16px", fontSize: 13, fontWeight: 800, color: "var(--gold-dark)", background: "var(--surface)", border: "1px solid var(--gold-dark)", borderRadius: 8, cursor: "pointer", whiteSpace: "nowrap", textDecoration: "none" }}>

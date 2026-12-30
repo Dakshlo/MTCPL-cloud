@@ -480,7 +480,10 @@ export function Sidebar({
           <div
             style={{
               display: "grid",
-              gridTemplateColumns: "1fr 1fr",
+              // minmax(0, …), not 1fr: a plain 1fr column will not go
+              // narrower than its longest word, so MAINTENANCE pushed
+              // the right-hand tiles out through the border.
+              gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
               gap: 6,
               background:
                 "linear-gradient(180deg, rgba(0,0,0,0.32) 0%, rgba(0,0,0,0.18) 100%)",
@@ -507,7 +510,7 @@ export function Sidebar({
                       alignItems: "center",
                       justifyContent: "center",
                       gap: 4,
-                      padding: "10px 6px 8px",
+                      padding: "10px 4px 8px",
                       borderRadius: 7,
                       background:
                         "linear-gradient(135deg, #d4b056 0%, #c9a14a 55%, #a4823a 100%)",
@@ -534,10 +537,10 @@ export function Sidebar({
                     <span style={{ fontSize: 18, lineHeight: 1 }}>{d.icon}</span>
                     <span
                       style={{
-                        fontSize: 10.5,
+                        fontSize: 10,
                         fontWeight: 800,
                         textTransform: "uppercase",
-                        letterSpacing: "0.06em",
+                        letterSpacing: "0.03em",
                       }}
                     >
                       {d.label}
@@ -562,7 +565,7 @@ export function Sidebar({
                       alignItems: "center",
                       justifyContent: "center",
                       gap: 4,
-                      padding: "10px 6px 8px",
+                      padding: "10px 4px 8px",
                       borderRadius: 7,
                       background:
                         "linear-gradient(180deg, rgba(255,255,255,0.04) 0%, rgba(0,0,0,0.08) 100%)",
@@ -591,10 +594,10 @@ export function Sidebar({
                     <span style={{ fontSize: 18, lineHeight: 1 }}>{d.icon}</span>
                     <span
                       style={{
-                        fontSize: 10.5,
+                        fontSize: 10,
                         fontWeight: 700,
                         textTransform: "uppercase",
-                        letterSpacing: "0.06em",
+                        letterSpacing: "0.03em",
                       }}
                     >
                       {d.label}

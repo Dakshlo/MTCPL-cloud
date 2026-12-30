@@ -18,11 +18,11 @@
 
 import crypto from "node:crypto";
 
+import { postWhatsApp } from "@/lib/wa-send";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { buildCncAuditPdf, type CncAuditTotals } from "@/lib/cnc-audit-report";
 import { normalizeIndianMobile } from "@/lib/wa-send";
 
-const WA_BULK_URL = "https://control.msg91.com/api/v5/whatsapp/whatsapp-outbound-message/bulk/";
 const INTEGRATED_NUMBER = process.env.MSG91_WA_NUMBER || "917627065482";
 const TEMPLATE_LANG = process.env.MSG91_WA_TEMPLATE_LANG || "en";
 const TEMPLATE_NAME =
@@ -102,17 +102,7 @@ export async function sendCncAudit(
     },
   };
 
-  const res = await fetch(WA_BULK_URL, {
-    method: "POST",
-    headers: { authkey, "Content-Type": "application/json", accept: "application/json" },
-    body: JSON.stringify(body),
-  });
-  const raw = await res.text();
-  let json: { type?: string; message?: string; hasError?: boolean } = {};
-  try { json = JSON.parse(raw); } catch { /* non-JSON */ }
-  if (!res.ok || json.type === "error" || json.hasError) {
-    throw new Error(`WhatsApp send failed: ${json.message || raw || `HTTP ${res.status}`}`);
-  }
+  await postWhatsApp(authkey, body);
 
   return { stamp, totals, pdfUrl, sentTo: to };
 }

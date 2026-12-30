@@ -2242,23 +2242,28 @@ async function buildVendorPaymentWaPayload(
 
 // Real vendor send (fires on Mark Paid) — to the vendor + the owner carbon-copy.
 // NEVER throws — outer caller is fire-and-forget.
+//
+// `resend` is a voucher being sent again later: the voucher still names
+// whoever paid it, not whoever pressed the button, and the owner is not sent
+// a copy, or one catch-up would put ninety messages on one phone.
 async function sendVendorPaymentWhatsApp(
   paymentId: string,
   billId: string,
   actorId: string,
-): Promise<void> {
+  resend?: { paidBy: string },
+): Promise<{ sent: true } | { sent: false; reason: string }> {
   try {
-    const built = await buildVendorPaymentWaPayload(paymentId, billId, actorId);
+    const built = await buildVendorPaymentWaPayload(paymentId, billId, resend?.paidBy ?? actorId);
     if (!built.ok) {
       await logAudit(actorId, "vendor_payment_wa_skipped", "bill_payment", paymentId, { reason: built.reason });
-      return;
+      return { sent: false, reason: built.reason };
     }
     const { templateName, components, to, token, amount } = built.payload;
     if (!to) {
       await logAudit(actorId, "vendor_payment_wa_skipped", "bill_payment", paymentId, {
         reason: "vendor phone missing/invalid",
       });
-      return;
+      return { sent: false, reason: "This vendor has no valid phone number." };
     }
 
     // Carbon-copy (Daksh): the owner gets an identical 1:1 copy of every vendor
@@ -2268,7 +2273,7 @@ async function sendVendorPaymentWhatsApp(
     const recipients = [to];
     try {
       const { getVendorCcRecipient } = await import("@/lib/wa-vendor-cc");
-      const cc = await getVendorCcRecipient();
+      const cc = resend ? null : await getVendorCcRecipient();
       if (cc && !recipients.includes(cc)) recipients.push(cc);
     } catch {
       /* CC is best-effort */
@@ -2282,7 +2287,9 @@ async function sendVendorPaymentWhatsApp(
       cc: recipients.slice(1), // owner carbon-copy, if enabled
       token,
       amount,
+      ...(resend ? { resent: true } : {}),
     });
+    return { sent: true };
   } catch (e) {
     console.warn("[sendVendorPaymentWhatsApp] failed", e);
     try {
@@ -2292,7 +2299,44 @@ async function sendVendorPaymentWhatsApp(
     } catch {
       /* final swallow */
     }
+    return { sent: false, reason: e instanceof Error ? e.message : String(e) };
   }
+}
+
+/**
+ * Send vouchers WhatsApp refused earlier (/accounts/missed-vouchers).
+ *
+ * A few at a time: each one builds a PDF, and the screen shows the count as
+ * it goes. What may be sent is worked out here again, never taken from the
+ * browser, so a payment already sent, reversed, or not on the list is left.
+ */
+export async function resendMissedVouchersAction(
+  paymentIds: string[],
+): Promise<{ ok: true; results: Array<{ paymentId: string; sent: boolean; reason?: string }> } | { ok: false; error: string }> {
+  const { MISSED_VOUCHER_ROLES, getMissedVouchers } = await import("@/lib/missed-vouchers");
+  const { profile } = await requireAuth([...MISSED_VOUCHER_ROLES]);
+  if (!Array.isArray(paymentIds) || paymentIds.length === 0 || paymentIds.length > 5) {
+    return { ok: false, error: "Send up to 5 at a time." };
+  }
+  const open = new Set((await getMissedVouchers()).map((m) => m.paymentId));
+  const ids = [...new Set(paymentIds.map(String))].filter((id) => open.has(id));
+  const { data, error } = ids.length
+    ? await createAdminSupabaseClient().from("bill_payments").select("id, bill_id, paid_by").in("id", ids)
+    : { data: [], error: null };
+  if (error) return { ok: false, error: error.message };
+
+  const results = await Promise.all((data ?? []).map(async (p) => {
+    const r = await sendVendorPaymentWhatsApp(
+      p.id as string, p.bill_id as string, profile.id, { paidBy: (p.paid_by as string | null) ?? profile.id },
+    );
+    return { paymentId: p.id as string, sent: r.sent, reason: r.sent ? undefined : r.reason };
+  }));
+  for (const id of paymentIds) {
+    if (!results.some((r) => r.paymentId === id)) {
+      results.push({ paymentId: id, sent: false, reason: "Already sent, or no longer a paid payment." });
+    }
+  }
+  return { ok: true, results };
 }
 
 // ──────────────────────────────────────────────────────────────────

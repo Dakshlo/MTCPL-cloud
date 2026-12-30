@@ -60,20 +60,39 @@ export default async function PlanningPage({
     return all;
   }
 
+  // Paged for the same reason as the slabs: free blocks stood at 892 in Dec
+  // 2026, and past 1000 the oldest would quietly vanish from the planner.
+  type FreeBlock = {
+    id: string; stone: string; yard: number; category: string; quality: string | null;
+    length_ft: number; width_ft: number; height_ft: number; status: string;
+  };
+  async function fetchFreeBlocks(): Promise<FreeBlock[]> {
+    const PAGE = 1000;
+    const all: FreeBlock[] = [];
+    for (let offset = 0; ; offset += PAGE) {
+      const { data, error } = await supabase
+        .from("blocks")
+        .select("id, stone, yard, category, quality, length_ft, width_ft, height_ft, status")
+        .eq("status", "available")
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: true })
+        .range(offset, offset + PAGE - 1);
+      if (error) throw new Error(error.message);
+      all.push(...((data ?? []) as FreeBlock[]));
+      if (!data || data.length < PAGE) return all;
+    }
+  }
+
   const admin = createAdminSupabaseClient();
   const sinceIso = new Date(Date.now() - 180 * 24 * 3600 * 1000).toISOString();
   const [
-    { data: blocks, error: blockError },
+    blocks,
     allOpenSlabs,
     { data: stoneTypes },
     { data: historySlabs },
     { data: availableBlocks },
   ] = await Promise.all([
-    supabase
-      .from("blocks")
-      .select("id, stone, yard, category, quality, length_ft, width_ft, height_ft, status")
-      .eq("status", "available")
-      .order("created_at", { ascending: false }),
+    fetchFreeBlocks(),
     fetchAllOpenSlabs(),
     admin.from("stone_types").select("id, name, color_top, color_front, color_side").order("sort_order").order("name"),
     admin
@@ -104,8 +123,6 @@ export default async function PlanningPage({
     ? allOpenSlabs.filter((s) => !selectedSlabIdSet.has(s.id))
     : [];
 
-  if (blockError) throw new Error(blockError.message);
-
   // Procurement heads-up: per-stone p90 historical slab length vs. longest block in stock.
   const stoneLengths = new Map<string, number[]>();
   for (const s of historySlabs ?? []) {
@@ -114,15 +131,20 @@ export default async function PlanningPage({
     if (!stoneLengths.has(stone)) stoneLengths.set(stone, []);
     stoneLengths.get(stone)!.push(maxDim);
   }
+  // Marble comes in by weight and has no size. Its longest block is unknown,
+  // not 0", so such a stone gets no advice at all.
+  const unsized = new Set<string>();
   const longestInStock = new Map<string, number>();
   for (const b of availableBlocks ?? []) {
     const stone = b.stone ?? "Unknown";
+    if (!Number(b.length_ft)) unsized.add(stone);
     const maxDim = Math.max(Number(b.length_ft), Number(b.width_ft), Number(b.height_ft));
     if (maxDim > (longestInStock.get(stone) ?? 0)) longestInStock.set(stone, maxDim);
   }
   const procurementAlerts: Array<{ stone: string; p90: number; longestAvailable: number; sampleCount: number }> = [];
   for (const [stone, arr] of stoneLengths) {
     if (arr.length < 10) continue; // too little signal
+    if (unsized.has(stone)) continue;
     arr.sort((a, b) => a - b);
     const p90 = arr[Math.min(arr.length - 1, Math.floor(arr.length * 0.9))];
     const longestAvailable = longestInStock.get(stone) ?? 0;
@@ -192,7 +214,7 @@ export default async function PlanningPage({
         // cross-block transfer + Undo + dashboard access — reusing
         // it keeps the access list consistent.
         fitBlockToFillAction={canTransferPlannedSlabs(profile) ? fitBlockToFillAction : undefined}
-        blocks={blocks ?? []}
+        blocks={blocks}
         slabs={slabs}
         aiAvailablePool={aiAvailablePool}
         stoneTypes={stoneTypes ?? undefined}

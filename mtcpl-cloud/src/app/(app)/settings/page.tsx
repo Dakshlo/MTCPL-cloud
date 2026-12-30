@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { requireAuth } from "@/lib/auth";
 import { istDayRange } from "@/lib/ist";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
@@ -504,6 +505,11 @@ export default async function SettingsPage() {
                   📲 Daily report
                 </div>
                 <WaRecipientsEditor initial={waReportRecipients} />
+                <p style={{ margin: "14px 0 0", fontSize: 13 }}>
+                  <Link href="/accounts/missed-vouchers" style={{ fontWeight: 700, color: "var(--gold-dark)" }}>
+                    Payment vouchers WhatsApp refused
+                  </Link>
+                </p>
               </div>
             )}
             {canManageVendorCc && vendorCc && (

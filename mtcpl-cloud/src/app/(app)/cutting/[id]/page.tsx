@@ -559,11 +559,15 @@ export default async function CuttingDetailPage({
               margin: 0,
             }}
           >
+            {/* The block number always. While cutting is live this used to
+                say only "Slab Selection", so nobody could tell which
+                block they had open. */}
             {isCutting && <span className="live-dot" />}
-            {isCutting
-              ? "Slab Selection"
-              : `Block ${block.block_id}`}
+            {`Block ${block.block_id}`}
           </h1>
+          {isCutting && (
+            <p style={{ margin: "4px 0 0", fontSize: 14, fontWeight: 600 }}>Slab Selection</p>
+          )}
           <p className="muted" style={{ marginTop: 4 }}>
             {session?.session_code ?? "—"}
             {blk

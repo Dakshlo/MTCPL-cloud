@@ -13,6 +13,7 @@
 
 import { NextResponse, type NextRequest } from "next/server";
 import { requireAuth } from "@/lib/auth";
+import { noteWaFailed } from "@/lib/wa-health";
 import { sendDailyWhatsAppReport } from "@/lib/whatsapp-report";
 
 export const runtime = "nodejs";
@@ -46,6 +47,9 @@ export async function GET(req: NextRequest) {
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error("[whatsapp-report] cron send failed", msg);
+    // A refusal by MSG91 is already noted where it was sent. This is for a
+    // report that never got that far.
+    if (!msg.startsWith("MSG91 WhatsApp")) await noteWaFailed(`Daily report failed: ${msg}`);
     return NextResponse.json({ ok: false, error: msg }, { status: 500 });
   }
 }

@@ -38,6 +38,7 @@
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { postWhatsApp } from "@/lib/wa-send";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { fetchAllPaged, chunkIds } from "@/lib/paginate";
 import { getReportRecipientNumbers } from "@/lib/wa-recipients";
@@ -63,7 +64,6 @@ import {
 type AdminClient = ReturnType<typeof createAdminSupabaseClient>;
 
 // ── Config ──────────────────────────────────────────────────────────
-const WA_BULK_URL = "https://control.msg91.com/api/v5/whatsapp/whatsapp-outbound-message/bulk/";
 const TEMPLATE_NAME = process.env.MSG91_WA_TEMPLATE || "mtcpl_daily_report";
 const TEMPLATE_LANG = process.env.MSG91_WA_TEMPLATE_LANG || "en";
 const INTEGRATED_NUMBER = process.env.MSG91_WA_NUMBER || "917627065482";
@@ -2054,17 +2054,7 @@ async function sendTemplate(to: string[], pdfUrl: string, dateLabel: string): Pr
     },
   };
 
-  const res = await fetch(WA_BULK_URL, {
-    method: "POST",
-    headers: { authkey, "Content-Type": "application/json", accept: "application/json" },
-    body: JSON.stringify(body),
-  });
-  const txt = await res.text();
-  let json: { type?: string; message?: string; hasError?: boolean } = {};
-  try { json = JSON.parse(txt); } catch { /* non-JSON */ }
-  if (!res.ok || json.type === "error" || json.hasError) {
-    throw new Error(`MSG91 WhatsApp send failed: ${json.message || txt || `HTTP ${res.status}`}`);
-  }
+  await postWhatsApp(authkey, body);
 }
 
 /** Full pipeline: aggregate → PDF → upload → send. Returns a summary. */

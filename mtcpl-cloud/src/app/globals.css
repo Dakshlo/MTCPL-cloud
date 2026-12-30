@@ -518,6 +518,24 @@ input, select, textarea, button {
   margin: 0 auto;
 }
 
+/* WhatsApp refusing messages: a line above the bar on every page, for
+   owners and the developer. It goes when a message gets through. */
+.wa-trouble {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 16px;
+  padding: 10px 24px;
+  background: #b91c1c;
+  color: #fff;
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+.wa-trouble > span { flex: 1; min-width: 240px; }
+.wa-trouble a { color: #fff; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; white-space: nowrap; }
+@media (max-width: 900px) { .wa-trouble { padding: 10px 16px 10px 64px; } }
+
 /* ── Page Card ──────────────────────────────────────────────── */
 
 .page-card {
