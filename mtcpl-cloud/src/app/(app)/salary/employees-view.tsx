@@ -10,6 +10,7 @@
  *   /salary                       → the units, as a list
  *   /salary?unit=…                → that unit: jobs down the left, people right
  *   /salary?unit=…&desig=…        → one job in that unit
+ *   a row                         → that person's own page, /salary/employee/…
  *
  * Unit and job live in the ADDRESS, not in state. The browser's Back
  * button then walks out the way you walked in, and a save — which
@@ -22,13 +23,15 @@
  */
 
 import { Fragment, useMemo, useState, useTransition } from "react";
-import { useSearchParams } from "next/navigation";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import { FinanceLoadingOverlay } from "@/components/finance-loading-overlay";
 import { unitNumber } from "@/lib/salary-units";
+import { KEEP_YOUR_PLACE_CSS, useKeepYourPlace } from "@/lib/use-keep-your-place";
 import { NO_DESIG, NO_ORG } from "./_ui/salary-ui";
-import { Confirm, RailItem, RowMenu, SalaryStyles, hold, keptView, useNoteView, useStay } from "./_ui/salary-parts";
+import { Confirm, RailItem, Refusal, RowMenu, SalaryStyles, hold, keptView, useNoteView, useStay } from "./_ui/salary-parts";
 import {
-  Empty, EmployeeTimelineModal, Hero, btnGhost, btnPrimary, groupByOrgDesig, inr,
+  Empty, Hero, btnGhost, btnPrimary, groupByOrgDesig, inr, people,
 } from "./salary-client";
 import { SalaryImportButton } from "./salary-import";
 import { EmployeeSheet } from "./employee-sheet";
@@ -37,7 +40,6 @@ import type { SalaryEmployee } from "./salary-types";
 
 type Unit = ReturnType<typeof groupByOrgDesig<SalaryEmployee>>["orgGroups"][number];
 
-const people = (n: number) => `${n} employee${n === 1 ? "" : "s"}`;
 const unitName = (org: string) => (org === NO_ORG ? "No unit set" : org);
 const jobName = (d: string) => (d === NO_DESIG ? "No designation" : d);
 
@@ -56,18 +58,21 @@ function figures(list: SalaryEmployee[]) {
   };
 }
 
-export function EmployeesView({ employees, organizations, designations, isBoss, toast }: {
-  employees: SalaryEmployee[]; organizations: string[]; designations: string[]; isBoss: boolean; toast?: string;
+export function EmployeesView({ employees, advances, organizations, designations, isBoss, toast }: {
+  employees: SalaryEmployee[];
+  /** Advance still to be cut, for those who have any. */
+  advances: Record<string, number>;
+  organizations: string[]; designations: string[]; isBoss: boolean; toast?: string;
 }) {
   const at = useSearchParams();
   const [q, setQ] = useState(() => keptView<string>("employees") ?? "");
   useNoteView("employees", q);
   const [editEmp, setEditEmp] = useState<SalaryEmployee | "new" | null>(null);
-  const [timelineEmp, setTimelineEmp] = useState<SalaryEmployee | null>(null);
   const [deleteEmp, setDeleteEmp] = useState<SalaryEmployee | null>(null);
   const [busy, startBusy] = useTransition();
   const [busyLabel, setBusyLabel] = useState("");
   useStay(busy, toast);
+  const { onOpen } = useKeepYourPlace("salary-people", "data-row");
 
   const units = useMemo(
     () => groupByOrgDesig(employees, (e) => e.organization, (e) => e.designation).orgGroups,
@@ -131,9 +136,10 @@ export function EmployeesView({ employees, organizations, designations, isBoss, 
     <PeopleTable
       groups={groups}
       sharesAccount={sharesAccount}
+      advances={advances}
+      onOpen={onOpen}
       isBoss={isBoss}
       onEdit={setEditEmp}
-      onTimeline={setTimelineEmp}
       onDelete={setDeleteEmp}
       onToggle={(e) => act(e.isActive ? "Deactivating…" : "Activating…", toggleSalaryEmployeeAction, { id: e.id, active: e.isActive ? "0" : "1" })}
     />
@@ -144,7 +150,9 @@ export function EmployeesView({ employees, organizations, designations, isBoss, 
   return (
     <div>
       <SalaryStyles />
+      <style>{KEEP_YOUR_PLACE_CSS}</style>
       <FinanceLoadingOverlay show={busy} label={busyLabel} />
+      <Refusal toast={toast} />
 
       {unit && (
         <button type="button" className="sl-back" onClick={() => go(null)}>← All units</button>
@@ -229,7 +237,6 @@ export function EmployeesView({ employees, organizations, designations, isBoss, 
           onSave={(fd) => { setEditEmp(null); act("Saving…", upsertSalaryEmployeeAction, fd); }}
         />
       )}
-      {timelineEmp && <EmployeeTimelineModal emp={timelineEmp} onClose={() => setTimelineEmp(null)} />}
       {deleteEmp && (
         <Confirm
           title={`Delete ${deleteEmp.name}?`} yes="Delete" danger
@@ -270,16 +277,24 @@ function UnitsHome({ units, onOpen }: { units: Unit[]; onOpen: (org: string) => 
 
 type PeopleGroup = { key: string; title: string; list: SalaryEmployee[]; showJob: boolean };
 
-function PeopleTable({ groups, sharesAccount, isBoss, onEdit, onTimeline, onDelete, onToggle }: {
-  groups: PeopleGroup[]; sharesAccount: Map<string, string>; isBoss: boolean;
-  onEdit: (e: SalaryEmployee) => void; onTimeline: (e: SalaryEmployee) => void;
+function PeopleTable({ groups, sharesAccount, advances, isBoss, onOpen, onEdit, onDelete, onToggle }: {
+  groups: PeopleGroup[]; sharesAccount: Map<string, string>; advances: Record<string, number>; isBoss: boolean;
+  onOpen: (id: string) => void; onEdit: (e: SalaryEmployee) => void;
   onDelete: (e: SalaryEmployee) => void; onToggle: (e: SalaryEmployee) => void;
 }) {
+  const router = useRouter();
+  /** Anywhere on the row opens the person, unless something on it was
+   *  pressed or an account number is being selected to copy. */
+  const open = (ev: React.MouseEvent, id: string) => {
+    if ((ev.target as Element).closest("a, button") || window.getSelection()?.toString()) return;
+    onOpen(id);
+    router.push(`/salary/employee/${id}`);
+  };
   return (
     <div className="sl-table sl-people">
       <table>
         <thead>
-          <tr><th>Employee</th><th>Father / husband</th><th>Salary</th><th>Bank</th><th>PF / ESI</th><th aria-label="Actions" /></tr>
+          <tr><th>Employee</th><th>Father / husband</th><th>Salary</th><th>Bank</th><th>PF / ESI / TDS</th><th aria-label="Actions" /></tr>
         </thead>
         <tbody>
           {groups.map((g) => (
@@ -291,15 +306,16 @@ function PeopleTable({ groups, sharesAccount, isBoss, onEdit, onTimeline, onDele
                 const benef = (e.beneficiaryName ?? "").trim();
                 const showBenef = benef && !e.name.trim().toUpperCase().startsWith(benef.toUpperCase());
                 return (
-                  <tr key={e.id} data-row={e.id} className={e.isActive ? undefined : "sl-off"}>
+                  <tr key={e.id} data-row={e.id} className={e.isActive ? undefined : "sl-off"} onClick={(ev) => open(ev, e.id)}>
                     <td>
-                      <b className="sl-name">{e.name}{!e.isActive && <i className="sl-tag">Inactive</i>}</b>
+                      <b className="sl-name"><Link className="sl-open" href={`/salary/employee/${e.id}`} onClick={() => onOpen(e.id)}>{e.name}</Link>{!e.isActive && <i className="sl-tag">Inactive</i>}</b>
                       <small>{[g.showJob ? e.designation : null, e.phone].filter(Boolean).join(" · ") || "No phone"}</small>
                     </td>
                     <td className="sl-father">{e.fatherName || <span className="sl-none">Not entered</span>}</td>
                     <td className="sl-pay">
                       {e.salaryType === "variable" ? inr(e.dailySalary ?? 0) : inr(e.monthlySalary)}
                       <small>{e.salaryType === "variable" ? "per day" : "per month"}</small>
+                      {advances[e.id] > 0 && <small className="sl-wait">Advance <span style={{ whiteSpace: "nowrap" }}>{inr(advances[e.id])}</span></small>}
                     </td>
                     <td>
                       {e.accountNumber ? (
@@ -313,14 +329,14 @@ function PeopleTable({ groups, sharesAccount, isBoss, onEdit, onTimeline, onDele
                     <td className="sl-tags">
                       {e.pfEnabled && <i className="sl-tag">PF {e.pfPercent}%</i>}
                       {e.esiEnabled && <i className="sl-tag">ESI {e.esiPercent}%</i>}
-                      {!e.pfEnabled && !e.esiEnabled && <span className="sl-none">—</span>}
+                      {e.tdsEnabled && <i className="sl-tag">TDS {e.tdsPercent}%</i>}
+                      {!e.pfEnabled && !e.esiEnabled && !e.tdsEnabled && <span className="sl-none">—</span>}
                     </td>
                     <td className="sl-acts">
                       <button type="button" onClick={() => onEdit(e)} style={{ ...btnGhost, padding: "6px 13px" }}>Edit</button>
                       <RowMenu
                         name={e.name}
                         items={[
-                          ...(isBoss ? [{ label: "Change history", run: () => onTimeline(e) }] : []),
                           { label: e.isActive ? "Deactivate" : "Activate again", run: () => onToggle(e) },
                           ...(isBoss ? [{ label: "Delete…", danger: true, run: () => onDelete(e) }] : []),
                         ]}

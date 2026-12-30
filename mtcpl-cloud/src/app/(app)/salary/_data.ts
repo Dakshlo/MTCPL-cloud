@@ -1,16 +1,56 @@
 // Server-side data loaders for the Employees department pages (Employees ·
-// Pay salary · Records). Shared so the three pages stay thin. Reads ONLY
-// salary_employees / salary_payments / salary_batches.
+// one person · Pay salary). Shared so the pages stay thin. Reads ONLY the
+// salary_* tables, and audit_logs + profiles for who did what.
 
+import { advanceOpenTo, daysPresent, NO_ADVANCE, type AdvanceStanding } from "@/lib/salary-permissions";
 import { compareUnits } from "@/lib/salary-units";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
-import type { SalaryEmployee, SalaryPaymentRow, SalaryBatch, PaidRow, PendingBatch } from "./salary-types";
+import { dayLong, daysText, inr, monthLabel, todayIst } from "./salary-format";
+import type { Advance, Person, PersonEvent, PersonMonth, SalaryEmployee, SalaryPaymentRow, SalaryBatch, PendingBatch } from "./salary-types";
 
 type Admin = ReturnType<typeof createAdminSupabaseClient>;
+
+export const PHOTO_BUCKET = "employee-photos";
+/** What the QR on a card opens. Written out, not read from an env var: the
+ *  card stays in somebody's pocket for years after a setting is changed. */
+const CARD_URL = "https://mtcpl.org/e/";
+
+/** Every row of a query, past PostgREST's silent 1000-row cut. Throws,
+ *  because an advance that failed to load must not read as "no advance". */
+async function allRows<T>(page: (from: number, to: number) => PromiseLike<{ data: unknown; error: { message: string } | null }>): Promise<T[]> {
+  const out: T[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await page(from, from + 999);
+    if (error) throw new Error(error.message);
+    const chunk = (data ?? []) as T[];
+    out.push(...chunk);
+    if (chunk.length < 1000) return out;
+  }
+}
+
+/** Where everybody's advance stands, or one person's. */
+export async function loadAdvanceStandings(admin: Admin, employeeId?: string): Promise<Map<string, AdvanceStanding>> {
+  const [given, cut] = await Promise.all([
+    allRows<{ employee_id: string; amount: number }>((a, b) => {
+      const q = admin.from("salary_advances").select("employee_id, amount").is("cancelled_at", null).order("id").range(a, b);
+      return employeeId ? q.eq("employee_id", employeeId) : q;
+    }),
+    allRows<{ employee_id: string; advance: number; status: string }>((a, b) => {
+      const q = admin.from("salary_payments").select("employee_id, advance, status").gt("advance", 0).order("id").range(a, b);
+      return employeeId ? q.eq("employee_id", employeeId) : q;
+    }),
+  ]);
+  const out = new Map<string, AdvanceStanding>();
+  const of = (id: string) => { const a = out.get(id) ?? { ...NO_ADVANCE }; out.set(id, a); return a; };
+  for (const g of given) of(String(g.employee_id)).given += Number(g.amount) || 0;
+  for (const c of cut) of(String(c.employee_id))[c.status === "paid" ? "cut" : "planned"] += Number(c.advance) || 0;
+  return out;
+}
 
 export function mapEmployee(e: Record<string, unknown>): SalaryEmployee {
   return {
     id: String(e.id),
+    code: String(e.emp_code ?? ""),
     name: String(e.name ?? ""),
     organization: (e.organization as string | null) ?? null,
     designation: (e.designation as string | null) ?? null,
@@ -36,6 +76,8 @@ export function mapEmployee(e: Record<string, unknown>): SalaryEmployee {
     joinedOn: (e.joined_on as string | null) ?? null,
     isActive: !!e.is_active,
     notes: (e.notes as string | null) ?? null,
+    bloodGroup: (e.blood_group as string | null) ?? null,
+    emergencyPhone: (e.emergency_phone as string | null) ?? null,
   };
 }
 
@@ -60,24 +102,25 @@ export function desigOptions(employees: SalaryEmployee[]): string[] {
   return [...new Set(["Worker", ...employees.map((e) => (e.designation ?? "").trim()).filter(Boolean)])].sort((a, b) => a.localeCompare(b));
 }
 
-/** Everything the Pay salary page needs for a month. The three reads do not
+/** Everything the Pay salary page needs for a month. The reads do not
  *  depend on each other, so they are made together: one wait, not five. */
 export async function loadPayMonth(admin: Admin, monthKey: string) {
-  const [people, rows, batches] = await Promise.all([
+  const [people, rows, batches, advances] = await Promise.all([
     loadEmployees(admin),
     admin.from("salary_payments").select("*").eq("month", monthKey),
     loadBatches(admin, monthKey),
+    loadAdvanceStandings(admin),
   ]);
   return {
     ...people,
-    monthRows: rows.error ? [] : monthRowsFrom((rows.data ?? []) as Array<Record<string, unknown>>, people.employees),
+    monthRows: rows.error ? [] : monthRowsFrom((rows.data ?? []) as Array<Record<string, unknown>>, people.employees, advances),
     batches: batches.batches,
     needs193: people.needs193 || batches.needs193,
     needs198: batches.needs198,
   };
 }
 
-function monthRowsFrom(data: Array<Record<string, unknown>>, employees: SalaryEmployee[]): SalaryPaymentRow[] {
+function monthRowsFrom(data: Array<Record<string, unknown>>, employees: SalaryEmployee[], advances: Map<string, AdvanceStanding>): SalaryPaymentRow[] {
   const empOf = new Map(employees.map((e) => [e.id, e] as const));
   return data.map((r) => {
     const emp = empOf.get(String(r.employee_id));
@@ -107,7 +150,9 @@ function monthRowsFrom(data: Array<Record<string, unknown>>, employees: SalaryEm
       otAmount: Number(r.ot_amount) || 0,
       otHours: r.ot_hours == null ? null : Number(r.ot_hours),
       advance: Number(r.advance) || 0,
+      advanceOpen: advanceOpenTo(advances.get(String(r.employee_id)) ?? NO_ADVANCE, r.status === "paid" ? 0 : Number(r.advance) || 0),
       attendanceDays: r.attendance_days == null ? null : Number(r.attendance_days),
+      absentDays: r.absent_days == null ? null : Number(r.absent_days),
       remarks: (r.remarks as string | null) ?? null,
       otherDeduction: Number(r.other_deduction) || 0,
       addition: Number(r.addition) || 0,
@@ -212,13 +257,13 @@ export async function loadWageRegister(
 
   const { data, error } = await admin
     .from("salary_payments")
-    .select("gross, pf_amount, esi_amount, tds_amount, ot_amount, addition, net, attendance_days, paid_at, salary_employees(*)")
+    .select("gross, pf_amount, esi_amount, tds_amount, ot_amount, addition, net, attendance_days, absent_days, paid_at, salary_employees(*)")
     .eq("month", monthKey)
     .eq("status", "paid");
   if (error) return { ok: false, error: error.message };
 
   type Emp = Record<string, unknown>;
-  type Src = { gross: number; pf_amount: number; esi_amount: number; tds_amount: number; ot_amount: number; addition: number; net: number; attendance_days: number | null; paid_at: string | null; salary_employees: Emp | Emp[] | null };
+  type Src = { gross: number; pf_amount: number; esi_amount: number; tds_amount: number; ot_amount: number; addition: number; net: number; attendance_days: number | null; absent_days: number | null; paid_at: string | null; salary_employees: Emp | Emp[] | null };
   let raw = ((data ?? []) as unknown as Src[]).map((r) => {
     const e = (Array.isArray(r.salary_employees) ? r.salary_employees[0] : r.salary_employees) ?? {};
     const org = ((e.organization as string | null) ?? "").trim();
@@ -229,7 +274,7 @@ export async function loadWageRegister(
       org, desig, variable,
       rate: variable ? Number(e.daily_salary) || 0 : Number(e.monthly_salary) || 0,
       minWage: Number(e.min_wage_rate) || 0,
-      attendance: r.attendance_days,
+      attendance: daysPresent({ salaryType: variable ? "variable" : "fixed", attendanceDays: r.attendance_days, absentDays: r.absent_days }, monthKey),
       basic: Number(r.gross) || 0, allow: (Number(r.ot_amount) || 0) + (Number(r.addition) || 0),
       pf: Number(r.pf_amount) || 0, esi: Number(r.esi_amount) || 0, tds: Number(r.tds_amount) || 0,
       paidAt: r.paid_at,
@@ -254,23 +299,96 @@ export async function loadWageRegister(
   return { ok: true, rows, totals, year, mon, monthName: MONTHS_FULL[mon - 1], periodStr, scope };
 }
 
-/** Every PAID row (all months) — paged past PostgREST's 1000-row cap. */
-export async function loadPaidRows(admin: Admin): Promise<PaidRow[]> {
-  const out: PaidRow[] = [];
-  for (let off = 0; off < 100_000; off += 1000) {
-    const { data, error } = await admin
-      .from("salary_payments").select("*").eq("status", "paid").order("month", { ascending: false }).order("id").range(off, off + 999);
-    if (error) break;
-    const chunk = ((data ?? []) as Array<Record<string, unknown>>).map((r) => ({
-      employeeId: String(r.employee_id),
-      month: String(r.month),
-      net: Number(r.net) || 0,
-      pfAmount: Number(r.pf_amount) || 0,
-      esiAmount: Number(r.esi_amount) || 0,
-      paidAt: (r.paid_at as string | null) ?? null,
-    }));
-    out.push(...chunk);
-    if (chunk.length < 1000) break;
+// ── One person's page ───────────────────────────────────────────────
+
+/** Everything known about one person, for /salary/employee/[id]. */
+export async function loadPerson(admin: Admin, id: string, viewer: { id: string; isBoss: boolean }): Promise<Person | null> {
+  type Row = Record<string, unknown>;
+  const [emp, pays, advs, logs] = await Promise.all([
+    admin.from("salary_employees").select("*").eq("id", id).maybeSingle(),
+    allRows<Row>((a, b) => admin.from("salary_payments").select("*").eq("employee_id", id).order("month", { ascending: false }).range(a, b)),
+    allRows<Row>((a, b) => admin.from("salary_advances").select("*").eq("employee_id", id).order("created_at").range(a, b)),
+    allRows<Row>((a, b) => admin.from("audit_logs").select("id, user_id, action, details, created_at").eq("entity_type", "salary_employee").eq("entity_id", id).order("created_at").range(a, b)),
+  ]);
+  if (emp.error) throw new Error(emp.error.message);
+  if (!emp.data) return null;
+  const e = emp.data as Row;
+  const employee = mapEmployee(e);
+  const str = (v: unknown) => (v == null || v === "" ? null : String(v));
+  const num = (v: unknown) => Number(v) || 0;
+
+  const who = [...new Set([
+    e.created_by, ...pays.map((p) => p.paid_by), ...advs.flatMap((a) => [a.created_by, a.cancelled_by]), ...logs.map((l) => l.user_id),
+  ].map(str).filter((x): x is string => !!x))];
+  const photoPath = str(e.photo_path);
+  const [names, photo] = await Promise.all([
+    who.length ? admin.from("profiles").select("id, full_name").in("id", who) : null,
+    photoPath ? admin.storage.from(PHOTO_BUCKET).createSignedUrl(photoPath, 6 * 3600) : null,
+  ]);
+  const nameOf = new Map(((names?.data ?? []) as Array<{ id: string; full_name: string | null }>).map((p) => [p.id, (p.full_name ?? "").trim()] as const));
+  const by = (v: unknown) => nameOf.get(String(v ?? "")) || null;
+
+  const months: PersonMonth[] = pays.map((p) => ({
+    id: String(p.id), month: String(p.month).slice(0, 7), status: p.status === "paid" ? "paid" : "draft",
+    paidAt: str(p.paid_at), paidBy: by(p.paid_by),
+    days: p.attendance_days == null ? null : num(p.attendance_days), absent: p.absent_days == null ? null : num(p.absent_days),
+    gross: num(p.gross), pf: num(p.pf_amount), esi: num(p.esi_amount), tds: num(p.tds_amount),
+    overtime: num(p.ot_amount), bonus: num(p.addition), otherCut: num(p.other_deduction), advance: num(p.advance), net: num(p.net),
+  }));
+
+  const today = todayIst();
+  const advances: Advance[] = advs.map((a) => ({
+    id: String(a.id), amount: num(a.amount), givenOn: String(a.given_on), method: a.method === "bank" ? "bank" : "cash", note: str(a.note),
+    by: by(a.created_by), createdAt: String(a.created_at),
+    cancelledAt: str(a.cancelled_at), cancelledBy: by(a.cancelled_by), cancelReason: str(a.cancel_reason),
+    canCancel: !a.cancelled_at && mayCancelAdvance({ createdBy: str(a.created_by), createdAt: String(a.created_at) }, viewer, today),
+  }));
+
+  return {
+    employee, months, advances,
+    photoUrl: photo?.data?.signedUrl ?? null,
+    cardUrl: CARD_URL + String(e.card_token ?? ""),
+    events: personEvents({ employee, months, advances, logs, createdAt: String(e.created_at), createdBy: by(e.created_by), by }),
+  };
+}
+
+/** A wrong amount can be put right the same day by whoever typed it.
+ *  After that it is the owner's to undo. */
+export function mayCancelAdvance(a: { createdBy: string | null; createdAt: string }, viewer: { id: string; isBoss: boolean }, today: string): boolean {
+  return viewer.isBoss || (a.createdBy === viewer.id && todayIst(new Date(a.createdAt).getTime()) === today);
+}
+
+/** The timeline, newest first, in the words the office uses. */
+function personEvents({ employee, months, advances, logs, createdAt, createdBy, by }: {
+  employee: SalaryEmployee; months: PersonMonth[]; advances: Advance[]; logs: Array<Record<string, unknown>>;
+  createdAt: string; createdBy: string | null; by: (v: unknown) => string | null;
+}): PersonEvent[] {
+  const out: PersonEvent[] = [];
+  // People brought in from Excel have no line of their own in the log.
+  if (!logs.some((l) => l.action === "salary_employee_added")) {
+    out.push({ id: "added", at: createdAt, tone: "plain", title: "Employee added", lines: [], by: createdBy });
   }
-  return out;
+  const figure = (v: string) => (/^\d+(\.\d+)?$/.test(v) && v.length < 9 ? Number(v).toLocaleString("en-IN") : v || "empty");
+  for (const l of logs) {
+    const base = { id: `log-${l.id}`, at: String(l.created_at), by: by(l.user_id) };
+    if (l.action === "salary_employee_added") out.push({ ...base, tone: "plain", title: "Employee added", lines: [] });
+    if (l.action === "salary_employee_activated") out.push({ ...base, tone: "plain", title: "Made active again", lines: [] });
+    if (l.action === "salary_employee_deactivated") out.push({ ...base, tone: "bad", title: "Made inactive", lines: [] });
+    if (l.action === "salary_employee_photo") out.push({ ...base, tone: "plain", title: "Photo changed", lines: [] });
+    if (l.action === "salary_employee_updated") {
+      const c = (l.details as { changes?: Array<{ field: string; from: string; to: string }> } | null)?.changes ?? [];
+      if (c.length) out.push({ ...base, tone: "plain", title: c.length === 1 ? `${c[0].field} changed` : "Details changed", lines: c.map((x) => `${c.length === 1 ? "" : `${x.field}: `}${figure(x.from)} → ${figure(x.to)}`) });
+    }
+  }
+  for (const a of advances) {
+    const day = todayIst(new Date(a.createdAt).getTime()) === a.givenOn ? "" : `given on ${dayLong(a.givenOn)}`;
+    out.push({ id: `adv-${a.id}`, at: a.createdAt, tone: "money", title: `Advance given ${inr(a.amount)}`, lines: [[a.method === "bank" ? "By bank" : "In cash", day].filter(Boolean).join(", "), a.note ?? ""].filter(Boolean), by: a.by });
+    if (a.cancelledAt) out.push({ id: `advx-${a.id}`, at: a.cancelledAt, tone: "bad", title: `Advance of ${inr(a.amount)} cancelled`, lines: [a.cancelReason ?? ""].filter(Boolean), by: a.cancelledBy });
+  }
+  for (const m of months) {
+    if (m.status !== "paid" || !m.paidAt) continue;
+    const days = employee.salaryType === "variable" ? (m.days ? `${daysText(m.days)} worked` : "") : m.absent ? `${daysText(m.absent)} absent` : "";
+    out.push({ id: `pay-${m.id}`, at: m.paidAt, tone: "good", title: `Salary paid ${inr(m.net)}`, lines: [[monthLabel(m.month), days].filter(Boolean).join(", "), m.advance ? `Advance cut ${inr(m.advance)}` : ""].filter(Boolean), by: m.paidBy });
+  }
+  return out.sort((a, b) => b.at.localeCompare(a.at));
 }

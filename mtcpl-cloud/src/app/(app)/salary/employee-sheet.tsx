@@ -63,6 +63,8 @@ export function EmployeeSheet({ emp, startUnit = "", startDesig = "", missing = 
         <label>Designation<Combobox value={designation} onChange={setDesignation} options={designations} name="designation" /></label>
         <label>Phone<input name="phone" inputMode="tel" defaultValue={emp?.phone ?? ""} /></label>
         <label>Aadhaar number<input name="aadhaar" inputMode="numeric" maxLength={14} defaultValue={emp?.aadhaar ?? ""} /></label>
+        <label>Emergency phone<input name="emergency_phone" inputMode="tel" defaultValue={emp?.emergencyPhone ?? ""} /><small>Printed on the ID card.</small></label>
+        <label>Blood group<input name="blood_group" className="caps" maxLength={6} defaultValue={emp?.bloodGroup ?? ""} /><small>Printed on the ID card.</small></label>
         <label>Joined on<input type="date" name="joined_on" defaultValue={emp?.joinedOn ?? ""} /></label>
         <label>Notes<input name="notes" defaultValue={emp?.notes ?? ""} /></label>
       </div>
@@ -112,33 +114,33 @@ export function EmployeeSheet({ emp, startUnit = "", startDesig = "", missing = 
     </section>
   );
 
+  /** Green when on, and its boxes only then. As plain ticks the three looked
+   *  the same on or off (Daksh, Dec 2026). */
+  const cut = (what: string, on: boolean, set: (v: boolean) => void, boxes: React.ReactNode) => (
+    <div className={`sl-cut${on ? " on" : ""}`}>
+      <button type="button" role="switch" aria-checked={on} onClick={() => set(!on)}>
+        <i aria-hidden /><b>{what}</b><span>{on ? "ON. Cut from every salary" : "Off. Not cut"}</span>
+      </button>
+      {on && <div className="sl-form">{boxes}</div>}
+    </div>
+  );
+
   const cuts = (
     <section key="cuts">
       <h3>PF, ESI and TDS</h3>
-      {/* A ticked box posts nothing when it is unticked, so the answer is carried here. */}
+      {/* A switch posts nothing, so the answer is carried here. */}
       <input type="hidden" name="pf_enabled" value={pfOn ? "1" : "0"} />
       <input type="hidden" name="esi_enabled" value={esiOn ? "1" : "0"} />
       <input type="hidden" name="tds_enabled" value={tdsOn ? "1" : "0"} />
-      <div className="sl-cut">
-        <label className="sl-tick"><input type="checkbox" checked={pfOn} onChange={(e) => setPfOn(e.target.checked)} />Cut PF</label>
-        <div className="sl-form">
-          <label>UAN / PF number<input name="uan" defaultValue={emp?.uan ?? ""} disabled={!pfOn} /></label>
-          <label>PF %<input name="pf_percent" inputMode="decimal" defaultValue={String(emp?.pfPercent ?? 12)} disabled={!pfOn} /></label>
-        </div>
-      </div>
-      <div className="sl-cut">
-        <label className="sl-tick"><input type="checkbox" checked={esiOn} onChange={(e) => setEsiOn(e.target.checked)} />Cut ESI</label>
-        <div className="sl-form">
-          <label>ESI number<input name="esi_number" defaultValue={emp?.esiNumber ?? ""} disabled={!esiOn} /></label>
-          <label>ESI %<input name="esi_percent" inputMode="decimal" defaultValue={String(emp?.esiPercent ?? 0.75)} disabled={!esiOn} /></label>
-        </div>
-      </div>
-      <div className="sl-cut">
-        <label className="sl-tick"><input type="checkbox" checked={tdsOn} onChange={(e) => setTdsOn(e.target.checked)} />Cut TDS</label>
-        <div className="sl-form">
-          <label>TDS %<input name="tds_percent" inputMode="decimal" defaultValue={String(emp?.tdsPercent ?? 10)} disabled={!tdsOn} /></label>
-        </div>
-      </div>
+      {cut("PF", pfOn, setPfOn, <>
+        <label>UAN / PF number<input name="uan" defaultValue={emp?.uan ?? ""} /></label>
+        <label>PF %<input name="pf_percent" inputMode="decimal" defaultValue={String(emp?.pfPercent ?? 12)} /></label>
+      </>)}
+      {cut("ESI", esiOn, setEsiOn, <>
+        <label>ESI number<input name="esi_number" defaultValue={emp?.esiNumber ?? ""} /></label>
+        <label>ESI %<input name="esi_percent" inputMode="decimal" defaultValue={String(emp?.esiPercent ?? 0.75)} /></label>
+      </>)}
+      {cut("TDS", tdsOn, setTdsOn, <label>TDS %<input name="tds_percent" inputMode="decimal" defaultValue={String(emp?.tdsPercent ?? 10)} /></label>)}
       <p>PF is worked out on {inr(PF_WAGE_CEILING)} at most. ESI and TDS on everything earned.</p>
     </section>
   );

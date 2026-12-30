@@ -8,6 +8,8 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { usePathname } from "next/navigation";
+import { isRefusal } from "@/lib/toast-tone";
 import { useStillBackground } from "@/lib/use-still-background";
 import { btnGhost, btnPrimary } from "../salary-client";
 
@@ -77,6 +79,24 @@ export function Who({ doing, name, father, facts, children }: { doing: string; n
       {children}
     </header>
   );
+}
+
+/**
+ * "Not saved: …" stays until it is closed. The pill at the foot of the
+ * screen is gone in three seconds, and taking ?toast= out of the address
+ * builds the page afresh, so the words are kept out here for that moment.
+ */
+let refusal = { path: "", text: "", at: 0 };
+export function Refusal({ toast }: { toast?: string }) {
+  const path = usePathname();
+  const [said, setSaid] = useState("");
+  useEffect(() => {
+    if (toast) refusal = { path, text: isRefusal(toast) ? toast : "", at: Date.now() };
+    else if (refusal.path !== path || Date.now() - refusal.at > 8000) return;
+    setSaid(refusal.text);
+  }, [toast, path]);
+  if (!said) return null;
+  return <button type="button" className="sl-refusal" role="alert" onClick={() => { refusal.text = ""; setSaid(""); }}>{said}<span>Close</span></button>;
 }
 
 /** The dark layer every popup here sits on. Nothing behind it moves. */
@@ -171,6 +191,12 @@ export function SalaryStyles() {
   font: inherit; font-size: 13px; font-weight: 700; color: var(--gold-dark);
 }
 .sl-back:hover { text-decoration: underline; }
+
+.sl-refusal {
+  display: flex; justify-content: space-between; align-items: center; gap: 16px; width: 100%; margin: 0 0 16px; padding: 12px 16px; text-align: left; cursor: pointer;
+  border: 1.5px solid #dc2626; border-radius: 10px; background: rgba(220,38,38,.07); color: var(--text); font: inherit; font-size: 14px; font-weight: 700;
+}
+.sl-refusal span { flex: 0 0 auto; font-size: 12.5px; color: var(--muted); text-decoration: underline; }
 
 .sl-bar { display: flex; align-items: center; gap: 12px 16px; flex-wrap: wrap; margin-bottom: 16px; }
 .sl-search { position: relative; flex: 1 1 280px; max-width: 420px; }
@@ -282,7 +308,7 @@ button.sl-row:hover .sl-row-go { color: var(--gold-dark); }
 .sl-name { font-weight: 700; }
 .sl-father { font-weight: 600; }
 .sl-pay { white-space: nowrap; font-weight: 700; font-variant-numeric: tabular-nums; }
-.sl-pay small { font-weight: 500; }
+.sl-pay small { font-weight: 500; white-space: normal; }
 .sl-ac { font-variant-numeric: tabular-nums; }
 .sl-tag {
   display: inline-block; margin: 0 5px 4px 0; padding: 2px 7px; border: 1px solid var(--border); border-radius: 6px;
@@ -319,7 +345,8 @@ button.sl-row:hover .sl-row-go { color: var(--gold-dark); }
 
 /* ── Pay salary ── */
 .sl-ok { color: #15803d; }
-.sl-wait { color: #b45309; }
+.sl-wait, .sl-pay small.sl-wait { color: #b45309; }
+[data-theme="dark"] .sl-wait, [data-theme="dark"] .sl-pay small.sl-wait { color: #f0a04b; }
 .sl-month { display: inline-flex; align-items: stretch; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); overflow: hidden; }
 .sl-month button { width: 40px; border: none; background: none; cursor: pointer; font-size: 19px; font-weight: 700; color: var(--gold-dark); }
 .sl-month button:hover { background: var(--border-light); }
@@ -339,7 +366,6 @@ button.sl-row:hover .sl-row-go { color: var(--gold-dark); }
 .sl-next > div { flex: 1 1 320px; font-size: 13px; line-height: 1.5; color: var(--text); }
 .sl-next strong { display: block; font-size: 15px; font-weight: 800; }
 .sl-next.quiet { border-color: var(--border); background: var(--bg); }
-.sl-fill { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
 .sl-fix { margin: 6px 0 0; padding: 0; list-style: none; }
 .sl-fix li { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) 104px; align-items: center; gap: 4px 16px; padding: 7px 0; border-top: 1px solid var(--gold-border); }
 .sl-fix li:first-child { border-top: none; }
@@ -367,7 +393,28 @@ button.sl-row:hover .sl-row-go { color: var(--gold-dark); }
   border: 1.5px solid var(--border); border-radius: 8px;
 }
 .sl-days.need { border-color: #d97706; background: rgba(217,119,6,.07); }
+/* A fixed salary's box is for days ABSENT, the opposite number, so it must
+   not look like the one above it. */
+.sl-days.off { border-style: dashed; background: none; }
+.sl-days.off.some { border: 1.5px solid #dc2626; color: #b91c1c; background: rgba(220,38,38,.06); }
+[data-theme="dark"] .sl-days.off.some { color: #f87171; }
 .sl-days:focus { outline: none; border-color: var(--gold-dark); box-shadow: 0 0 0 3px var(--gold-subtle); }
+/* Somebody's advance, said beside their name and pressed to cut it. */
+.sl-adv {
+  display: inline-block; margin: 5px 0 1px; padding: 4px 9px; border: 1px solid var(--gold-border); border-radius: 7px;
+  background: var(--gold-subtle); color: var(--gold-dark); cursor: pointer; text-align: left;
+  font: inherit; font-size: 11.5px; font-weight: 700; line-height: 1.35;
+}
+.sl-adv:hover { border-color: var(--gold-dark); }
+.sl-advs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: -4px 0 14px; font-size: 13px; font-weight: 600; }
+.sl-advs .sl-adv { margin: 0; font-size: 12.5px; }
+.sl-quick { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 0; }
+.sl-quick button { padding: 8px 13px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); cursor: pointer; font: inherit; font-size: 13px; font-weight: 700; color: var(--text); }
+.sl-quick button[aria-pressed="true"] { border-color: var(--gold-dark); background: var(--gold-subtle); color: var(--gold-dark); }
+.sl-big { font-size: 22px !important; font-weight: 800; }
+.sl-open { color: inherit; text-decoration: none; }
+.sl-open:hover, tr:hover .sl-open { color: var(--gold-dark); text-decoration: underline; text-underline-offset: 3px; }
+.sl-people tbody tr[data-row] { cursor: pointer; }
 .sl-retry { border: none; background: none; padding: 0; cursor: pointer; font: inherit; font-size: 11.5px; font-weight: 700; color: #b91c1c; text-decoration: underline; }
 
 .sl-sheet { display: flex; flex-direction: column; width: min(640px, 100%); max-height: calc(100vh - 32px); border-radius: 14px; background: var(--surface); box-shadow: 0 26px 60px rgba(0,0,0,.35); overflow: hidden; }
@@ -393,10 +440,25 @@ button.sl-row:hover .sl-row-go { color: var(--gold-dark); }
 .sl-either b { display: block; font-size: 14px; font-weight: 700; color: var(--text); }
 .sl-either [aria-checked="true"] { border-color: var(--gold-dark); background: var(--gold-subtle); }
 .sl-either [aria-checked="true"] b { color: var(--gold-dark); }
-.sl-cut { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 6px 14px; align-items: start; }
-.sl-cut + .sl-cut { margin-top: 12px; }
-.sl-tick { display: flex; align-items: center; gap: 9px; padding-top: 28px; font-size: 13.5px; font-weight: 700; cursor: pointer; }
-.sl-tick input { width: 18px; height: 18px; accent-color: var(--gold-dark); }
+/* PF, ESI, TDS. The one green thing on the form: on has to be seen. */
+.sl-cut { border: 1.5px solid var(--border); border-radius: 12px; background: var(--bg); overflow: hidden; }
+.sl-cut + .sl-cut { margin-top: 10px; }
+.sl-cut > button {
+  display: flex; align-items: center; gap: 13px; width: 100%; min-height: 54px; padding: 9px 16px;
+  border: none; background: none; cursor: pointer; text-align: left; font: inherit; color: var(--muted);
+}
+.sl-cut > button:focus-visible { outline: 3px solid var(--gold); outline-offset: -3px; }
+.sl-cut i { flex: 0 0 auto; position: relative; width: 48px; height: 27px; border-radius: 99px; background: var(--muted-light); transition: background .15s; }
+.sl-cut i::after { content: ""; position: absolute; top: 3px; left: 3px; width: 21px; height: 21px; border-radius: 50%; background: #fff; transition: transform .15s; }
+.sl-cut b { min-width: 40px; font-size: 17px; font-weight: 800; }
+.sl-cut span { font-size: 13px; font-weight: 600; }
+.sl-cut.on { border-color: #15803d; background: rgba(22,163,74,.09); }
+.sl-cut.on i { background: #15803d; }
+.sl-cut.on i::after { transform: translateX(21px); }
+.sl-cut.on b { color: var(--text); }
+.sl-cut.on span { color: #15803d; font-weight: 800; }
+[data-theme="dark"] .sl-cut.on span { color: #4ade80; }
+.sl-cut .sl-form { padding: 2px 16px 15px; }
 .sl-sheet-body { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 22px; }
 .sl-sheet > footer { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 14px 22px; border-top: 1px solid var(--border); background: var(--bg); }
 .sl-sheet > footer > :first-child { margin-right: auto; }
@@ -442,8 +504,6 @@ button.sl-row:hover .sl-row-go { color: var(--gold-dark); }
 }
 @media (max-width: 640px) {
   .sl-parts .sl-form { grid-template-columns: minmax(0, 1fr); }
-  .sl-cut { grid-template-columns: minmax(0, 1fr); }
-  .sl-tick { padding-top: 0; }
   .sl-fix li { grid-template-columns: minmax(0, 1fr) auto; }
   .sl-fix li > :nth-child(2) { grid-row: 2; }
   .sl-fix li > button { grid-row: 1 / span 2; grid-column: 2; }

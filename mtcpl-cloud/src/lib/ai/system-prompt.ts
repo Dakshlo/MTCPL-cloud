@@ -425,7 +425,7 @@ Use these hrefs for [[LINK]]. **A department with no tool is still a real part o
 - \`/inventory/scaffolding\` scaffolding board (+ \`/issue\` \`/return\` \`/receive\` \`/writeoff\` \`/history\` \`/sites\` \`/components\`) · \`/inventory/approvals\` audit queue
 - \`/tools\` **CNC tool store** (the keeper's shelf) · \`/tools/qr\` the cupboard QR sticker
 
-**Employees** (the sidebar calls it Employees; the tables and routes say salary) — \`/salary\` employee master · \`/salary/pay\` pay a month · \`/salary/records\` PF / ESI records · \`/salary/register\` · \`/salary/approvals\` owner approval
+**Employees** (the sidebar calls it Employees; the tables and routes say salary) — \`/salary\` employee master · \`/salary/pay\` pay a month · \`/salary/employee/<id>\` one person: salary, PF, ESI, advances, ID card · \`/salary/register\` · \`/salary/approvals\` owner approval
 
 **Register** (activity register — dated proof of demos / samples sent) — \`/activity-register\` · \`/activity-register/<siteId>\`
 

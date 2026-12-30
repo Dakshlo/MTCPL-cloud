@@ -11,36 +11,42 @@
  *
  * What made it hard was not the look. 87 of 109 people are paid by the day,
  * and each one's days meant a dialog, a save and a page reload. Days are
- * now typed down the table like a sheet and save themselves; everything
- * rarer (overtime, advance, bonus) stays behind Edit.
+ * now typed down the table like a sheet and save themselves: days WORKED
+ * for daily pay, days ABSENT for a fixed salary. Somebody's advance is
+ * said beside their name and cut from there; everything rarer (overtime,
+ * bonus) stays behind Edit.
  *
  * A batch always says the ONE thing to do next, with its button.
  */
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { FinanceLoadingOverlay } from "@/components/finance-loading-overlay";
-import { daysInSalaryMonth, payFigures } from "@/lib/salary-permissions";
+import { absentCut, daysInSalaryMonth, payFigures } from "@/lib/salary-permissions";
 import { compareUnits, unitNumber } from "@/lib/salary-units";
+import { KEEP_YOUR_PLACE_CSS, useKeepYourPlace } from "@/lib/use-keep-your-place";
 import { NO_DESIG, NO_ORG } from "./_ui/salary-ui";
-import { Confirm, RailItem, RowMenu, SalaryStyles, Veil, Who, hold, keptView, useNoteView, useStay } from "./_ui/salary-parts";
+import { Confirm, RailItem, Refusal, RowMenu, SalaryStyles, Veil, Who, hold, keptView, useNoteView, useStay } from "./_ui/salary-parts";
 import {
-  Hero, PfExportControl, RegisterExportControl, btnGhost, btnPrimary, dayShort, groupByOrgDesig, inr, monthLabel, shiftMonth,
+  Hero, PfExportControl, RegisterExportControl, btnGhost, btnPrimary, dayShort, daysText, groupByOrgDesig, inr, monthLabel, people, shiftMonth,
 } from "./salary-client";
 import {
-  approveSalaryBatchAction, dropSalaryBatchAction, groupUnbatchedIntoBatchAction, markSalaryBatchPaidAction,
+  approveSalaryBatchAction, cutAdvanceAction, dropSalaryBatchAction, groupUnbatchedIntoBatchAction, markSalaryBatchPaidAction,
   prepareSalaryBatchAction, removeSalaryPaymentAction, reopenSalaryBatchAction, saveDaysAction, unlockBatchHdfcAction,
   unmarkSalaryPaymentPaidAction, updateSalaryPaymentAction, upsertSalaryEmployeeAction,
 } from "./actions";
 import { EmployeeSheet } from "./employee-sheet";
 import { missingOf, type Missing, type SalaryBatch, type SalaryEmployee, type SalaryPaymentRow } from "./salary-types";
 
-const people = (n: number) => `${n} employee${n === 1 ? "" : "s"}`;
 const unitName = (org: string) => (org === NO_ORG ? "No unit set" : org);
 const jobName = (d: string) => (d === NO_DESIG ? "No designation" : d);
 const orgOf = (x: { organization: string | null }) => (x.organization ?? "").trim() || NO_ORG;
 const jobOf = (x: { designation: string | null }) => (x.designation ?? "").trim() || NO_DESIG;
 const total = (rows: SalaryPaymentRow[]) => rows.reduce((a, r) => a + r.net, 0);
+/** The number in this person's box: days worked, or days absent if fixed. */
+const isFixed = (r: SalaryPaymentRow) => r.salaryType === "fixed";
+const boxOf = (r: SalaryPaymentRow) => (isFixed(r) ? r.absentDays : r.attendanceDays);
 const amt = (n: number) => (n ? n.toLocaleString("en-IN", { maximumFractionDigits: 2 }) : "–");
 
 /** What a person's details still lack, in words. */
@@ -78,6 +84,8 @@ function stateText(s: Standing, batch: SalaryBatch): { text: string; tone: strin
 
 /* ── Days that save themselves ─────────────────────────────────────── */
 
+type DayEntry = { id: string; days: number | null; absent: boolean };
+
 type Live = SalaryPaymentRow & { saving?: "now" | "done" | { error: string } };
 
 /**
@@ -92,7 +100,7 @@ type Live = SalaryPaymentRow & { saving?: "now" | "done" | { error: string } };
 function useDays(monthRows: SalaryPaymentRow[], monthYm: string) {
   const router = useRouter();
   const [typed, setTyped] = useState<Map<string, { days: number | null; saving: NonNullable<Live["saving"]> }>>(new Map());
-  const queue = useRef(new Map<string, { batchId: string; days: number | null }>());
+  const queue = useRef(new Map<string, DayEntry & { batchId: string }>());
   const busy = useRef(false);
   const calm = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -101,7 +109,7 @@ function useDays(monthRows: SalaryPaymentRow[], monthYm: string) {
       const n = new Map(m);
       for (const r of monthRows) {
         const t = n.get(r.id);
-        if (t && t.saving === "done" && t.days === r.attendanceDays) n.delete(r.id);
+        if (t && t.saving === "done" && t.days === boxOf(r)) n.delete(r.id);
       }
       return n.size === m.size ? m : n;
     });
@@ -115,7 +123,7 @@ function useDays(monthRows: SalaryPaymentRow[], monthYm: string) {
     for (const [id] of sent) queue.current.delete(id);
     let error = "";
     try {
-      const res = await saveDaysAction(batchId, sent.map(([id, v]) => ({ id, days: v.days })));
+      const res = await saveDaysAction(batchId, sent.map(([id, v]) => ({ id, days: v.days, absent: v.absent })));
       if (!res.ok) error = res.error;
     } catch {
       error = "No connection.";
@@ -134,14 +142,14 @@ function useDays(monthRows: SalaryPaymentRow[], monthYm: string) {
     if (!error) calm.current = setTimeout(() => router.refresh(), 2500);
   }, [router]);
 
-  const save = useCallback((batchId: string, items: Array<{ id: string; days: number | null }>) => {
+  const save = useCallback((batchId: string, items: DayEntry[]) => {
     if (calm.current) clearTimeout(calm.current);
     setTyped((m) => {
       const n = new Map(m);
       for (const it of items) n.set(it.id, { days: it.days, saving: "now" });
       return n;
     });
-    for (const it of items) queue.current.set(it.id, { batchId, days: it.days });
+    for (const it of items) queue.current.set(it.id, { ...it, batchId });
     void pump();
   }, [pump]);
 
@@ -160,7 +168,8 @@ function useDays(monthRows: SalaryPaymentRow[], monthYm: string) {
   const rows: Live[] = useMemo(() => monthRows.map((r) => {
     const t = typed.get(r.id);
     if (!t || r.status !== "draft") return r;
-    return { ...r, attendanceDays: t.days, ...payFigures(r, t.days, r, monthYm), saving: t.saving };
+    const now = isFixed(r) ? { ...r, absentDays: t.days } : { ...r, attendanceDays: t.days };
+    return { ...now, ...payFigures(now, now.attendanceDays, now, monthYm), saving: t.saving };
   }), [monthRows, typed, monthYm]);
 
   return { rows, save, forget, unsaved };
@@ -218,6 +227,7 @@ export function PayView({ employees, organizations, designations, monthYm, month
     <div>
       <SalaryStyles />
       <FinanceLoadingOverlay show={busy} label={busyLabel} />
+      <Refusal toast={toast} />
 
       {open ? (
         <BatchScreen
@@ -317,7 +327,7 @@ export function PayView({ employees, organizations, designations, monthYm, month
 
 function BatchScreen({ batch, rows, employees, organizations, designations, monthYm, approvalOn, isBoss, unsaved, toast, act, save, forget, onBack }: {
   batch: SalaryBatch; rows: Live[]; employees: SalaryEmployee[]; organizations: string[]; designations: string[]; monthYm: string; approvalOn: boolean; isBoss: boolean; unsaved: number; toast?: string;
-  act: Act; save: (batchId: string, items: Array<{ id: string; days: number | null }>) => void; forget: (id: string) => void; onBack: () => void;
+  act: Act; save: (batchId: string, items: DayEntry[]) => void; forget: (id: string) => void; onBack: () => void;
 }) {
   const kept = keptView<{ q: string; picked: { org: string; job: string | null } | null }>(batch.id);
   const [q, setQ] = useState(kept?.q ?? "");
@@ -326,6 +336,12 @@ function BatchScreen({ batch, rows, employees, organizations, designations, mont
   const [ask, setAsk] = useState<"paid" | "drop" | "cancel" | null>(null);
   const [editId, setEditId] = useState<string | null>(null);
   const [personId, setPersonId] = useState<string | null>(null);
+  const [cutId, setCutId] = useState<string | null>(null);
+  // Boxes holding a number that was not accepted. A fixed salary would
+  // otherwise go through whole, with the absent days still on the screen.
+  const [refused, setRefused] = useState<string[]>([]);
+  const refuse = (id: string, on: boolean) => setRefused((l) => (l.includes(id) === on ? l : on ? [...l, id] : l.filter((x) => x !== id)));
+  const { onOpen } = useKeepYourPlace("salary-pay", "data-row");
 
   const byId = useMemo(() => new Map(employees.map((e) => [e.id, e] as const)), [employees]);
   const lacking = (r: SalaryPaymentRow) => { const e = byId.get(r.employeeId); return e ? missingOf(e) : []; };
@@ -350,7 +366,7 @@ function BatchScreen({ batch, rows, employees, organizations, designations, mont
     list: list.filter(inView),
   }))).filter((g) => g.list.length > 0);
   const viewed = groups.flatMap((g) => g.list);
-  const emptyInView = viewed.filter((r) => s.noDays.includes(r));
+  const owing = locked ? [] : rows.filter((r) => r.status === "draft" && r.advanceOpen > 0 && !r.advance);
 
   // One bank account on two people is nearly always one person entered twice.
   const twins = useMemo(() => {
@@ -362,6 +378,7 @@ function BatchScreen({ batch, rows, employees, organizations, designations, mont
   }, [rows]);
 
   const editing = editId ? rows.find((r) => r.id === editId) ?? null : null;
+  const cutting = cutId ? rows.find((r) => r.id === cutId) ?? null : null;
   const personRow = personId ? rows.find((r) => r.id === personId) ?? null : null;
   const person = personRow ? byId.get(personRow.employeeId) ?? null : null;
   const steps = [
@@ -374,6 +391,7 @@ function BatchScreen({ batch, rows, employees, organizations, designations, mont
 
   return (
     <div>
+      <style>{KEEP_YOUR_PLACE_CSS}</style>
       <button type="button" className="sl-back" onClick={onBack}>← {monthLabel(monthYm)}</button>
       <Hero
         icon="" title={batch.label} toast={toast}
@@ -402,12 +420,22 @@ function BatchScreen({ batch, rows, employees, organizations, designations, mont
       </ol>
 
       <NextStep
-        s={s} batch={batch} monthYm={monthYm} isBoss={isBoss} somePaid={somePaid} unsaved={unsaved} fillCount={emptyInView.length}
+        s={s} batch={batch} monthYm={monthYm} isBoss={isBoss} somePaid={somePaid} unsaved={unsaved}
+        refused={rows.filter((r) => refused.includes(r.id)).map((r) => r.employeeName)}
         lacking={lacking} onPerson={setPersonId} onPay={setEditId}
-        onFill={(days) => save(batch.id, emptyInView.map((r) => ({ id: r.id, days })))}
         onApprove={() => act("Approving…", approveSalaryBatchAction, { batch_id: batch.id })}
         onPaid={() => setAsk("paid")} onCancel={() => setAsk("cancel")}
       />
+
+      {owing.length > 0 && (
+        <div className="sl-advs">
+          {owing.length === 1 ? "Has an advance, nothing cut yet:" : `${owing.length} have an advance, nothing cut yet:`}
+          {owing.slice(0, 8).map((r) => (
+            <button key={r.id} type="button" className="sl-adv" onClick={() => setCutId(r.id)}>{r.employeeName} {inr(r.advanceOpen)}</button>
+          ))}
+          {owing.length > 8 && <span>and {owing.length - 8} more in the list</span>}
+        </div>
+      )}
 
       <div className="sl-bar">
         <div className="sl-search">
@@ -453,7 +481,8 @@ function BatchScreen({ batch, rows, employees, organizations, designations, mont
                       {g.list.map((r) => (
                         <PayRow
                           key={r.id} r={r} locked={locked || r.status !== "draft"} twin={twins.get(r.id)} lack={lackText(lacking(r))} monthYm={monthYm} mark={somePaid}
-                          onDays={(days) => save(batch.id, [{ id: r.id, days }])} onEdit={() => setEditId(r.id)} onPerson={() => setPersonId(r.id)}
+                          batchId={batch.id} onOpen={() => onOpen(r.id)} onCut={() => setCutId(r.id)}
+                          onDays={(days) => save(batch.id, [{ id: r.id, days, absent: isFixed(r) }])} onRefuse={(on) => refuse(r.id, on)} onEdit={() => setEditId(r.id)} onPerson={() => setPersonId(r.id)}
                         />
                       ))}
                     </Fragment>
@@ -493,6 +522,12 @@ function BatchScreen({ batch, rows, employees, organizations, designations, mont
           batch={batch} rows={rows} approvalOn={approvalOn} canDelete={!somePaid} onClose={() => setAsk(null)}
           onBack={() => { setAsk(null); act("Taking it back…", reopenSalaryBatchAction, { batch_id: batch.id, filed_at: batch.hdfcGeneratedAt ?? "" }); }}
           onDelete={() => { setAsk(null); act("Deleting…", dropSalaryBatchAction, { batch_id: batch.id, filed_at: batch.hdfcGeneratedAt ?? "" }); }}
+        />
+      )}
+      {cutting && (
+        <CutAdvance
+          r={cutting} monthYm={monthYm} wait={unsaved > 0} onClose={() => setCutId(null)}
+          onSave={(advance) => { setCutId(null); forget(cutting.id); act("Saving…", cutAdvanceAction, { id: cutting.id, advance }); }}
         />
       )}
       {editing && (
@@ -551,26 +586,14 @@ function CancelSheet({ batch, rows, approvalOn, canDelete, onBack, onDelete, onC
 }
 
 /** The one thing to do now. */
-function NextStep({ s, batch, monthYm, isBoss, somePaid, unsaved, fillCount, lacking, onPerson, onPay, onFill, onApprove, onPaid, onCancel }: {
-  s: Standing; batch: SalaryBatch; monthYm: string; isBoss: boolean; somePaid: boolean; unsaved: number; fillCount: number;
+function NextStep({ s, batch, monthYm, isBoss, somePaid, unsaved, refused, lacking, onPerson, onPay, onApprove, onPaid, onCancel }: {
+  s: Standing; batch: SalaryBatch; monthYm: string; isBoss: boolean; somePaid: boolean; unsaved: number; refused: string[];
   lacking: (r: SalaryPaymentRow) => Missing[]; onPerson: (rowId: string) => void; onPay: (rowId: string) => void;
-  onFill: (days: number) => void; onApprove: () => void; onPaid: () => void; onCancel: () => void;
+  onApprove: () => void; onPaid: () => void; onCancel: () => void;
 }) {
-  const [fill, setFill] = useState("");
-  const max = daysInSalaryMonth(monthYm);
-  const fillN = Number(fill);
-  const fillOk = fill.trim() !== "" && fillN >= 0 && fillN <= max;
-
   if (s.next === "days") return (
     <div className="sl-next">
-      <div><strong>Enter the days worked. {s.noDays.length} left</strong>Type the days and press Enter for the next person. It saves by itself.</div>
-      {fillCount > 1 && (
-        <form className="sl-fill" onSubmit={(e) => { e.preventDefault(); if (fillOk) { onFill(fillN); setFill(""); } }}>
-          Same for everyone left:
-          <input className="sl-days" inputMode="decimal" value={fill} onChange={(e) => setFill(e.target.value)} placeholder="26" aria-label="Days for everyone left" />
-          <button type="submit" disabled={!fillOk} style={{ ...btnGhost, opacity: fillOk ? 1 : 0.5 }}>Fill {fillCount}</button>
-        </form>
-      )}
+      <div><strong>Enter the days worked. {s.noDays.length} left</strong>Type the days and press Enter for the next person. It saves by itself. For a fixed salary, type only the days they were absent.</div>
     </div>
   );
   if (s.next === "fix") return (
@@ -583,13 +606,18 @@ function NextStep({ s, batch, monthYm, isBoss, somePaid, unsaved, fillCount, lac
             return (
               <li key={r.id}>
                 <span><b>{r.employeeName}</b>{r.fatherName && <small>{r.fatherName}</small>}</span>
-                <span>{lack || "Nothing to pay this month"}</span>
+                <span>{lack || (r.net < 0 ? "The cuts are more than the pay" : "Nothing to pay this month")}</span>
                 <button type="button" style={{ ...btnGhost, padding: "6px 13px", background: "var(--surface)" }} aria-label={`${lack ? "Add details" : "Check pay"} for ${r.employeeName}`} onClick={() => (lack ? onPerson : onPay)(r.id)}>{lack ? "Add details" : "Check pay"}</button>
               </li>
             );
           })}
         </ul>
       </div>
+    </div>
+  );
+  if (refused.length > 0 && (s.next === "approve" || s.next === "file")) return (
+    <div className="sl-next">
+      <div><strong>Correct the days of {refused.join(", ")}</strong>The number typed there is not possible in {monthLabel(monthYm)}, so it was not saved.</div>
     </div>
   );
   if (s.next === "approve") return (
@@ -656,10 +684,12 @@ function BankFile({ month, batchId, wait }: { month: string; batchId: string; wa
   );
 }
 
-function PayRow({ r, locked, twin, lack, mark, monthYm, onDays, onEdit, onPerson }: {
-  r: Live; locked: boolean; twin?: string; lack: string; mark: boolean; monthYm: string; onDays: (days: number | null) => void; onEdit: () => void; onPerson: () => void;
+function PayRow({ r, batchId, locked, twin, lack, mark, monthYm, onDays, onRefuse, onEdit, onPerson, onCut, onOpen }: {
+  r: Live; batchId: string; locked: boolean; twin?: string; lack: string; mark: boolean; monthYm: string;
+  onDays: (days: number | null) => void; onRefuse: (on: boolean) => void; onEdit: () => void; onPerson: () => void; onCut: () => void; onOpen: () => void;
 }) {
-  const daily = r.salaryType === "variable";
+  const daily = !isFixed(r);
+  const max = daysInSalaryMonth(monthYm);
   const other = [
     r.otAmount ? `Overtime +${amt(r.otAmount)}` : "", r.addition ? `Bonus +${amt(r.addition)}` : "",
     r.advance ? `Advance −${amt(r.advance)}` : "", r.otherDeduction ? `Cut −${amt(r.otherDeduction)}` : "", r.tdsAmount ? `TDS −${amt(r.tdsAmount)}` : "",
@@ -668,21 +698,27 @@ function PayRow({ r, locked, twin, lack, mark, monthYm, onDays, onEdit, onPerson
   return (
     <tr data-row={r.id}>
       <td>
-        <b className="sl-name">{r.employeeName}</b>
+        <b className="sl-name"><Link className="sl-open" href={`/salary/employee/${r.employeeId}?month=${monthYm}&batch=${batchId}`} onClick={onOpen}>{r.employeeName}</Link></b>
         {r.fatherName && <small>{r.fatherName}</small>}
+        {!locked && r.advanceOpen > 0 && (
+          <button type="button" className="sl-adv" onClick={onCut}>
+            {r.advance ? `Advance: cutting ${inr(r.advance)} of ${inr(r.advanceOpen)}` : `Advance ${inr(r.advanceOpen)}. Cut from pay`}
+          </button>
+        )}
         {lack && !locked && <small className="sl-bad">{lack}. <button type="button" className="sl-retry" onClick={onPerson}>Add</button></small>}
         {twin && <small className="sl-bad">Same bank account as {twin}. Entered twice?</small>}
       </td>
       <td className="r">{daily ? inr(r.dailySalary || r.monthlySalary) : inr(r.monthlySalary)}<small>{daily && r.dailySalary ? "per day" : "per month"}</small></td>
       <td style={{ textAlign: "center" }}>
-        {daily && !locked
-          ? <DaysInput name={r.employeeName} value={r.attendanceDays} max={daysInSalaryMonth(monthYm)} onSave={onDays} />
-          : r.attendanceDays ?? <span className="sl-none">{daily ? "–" : "Fixed"}</span>}
+        {!locked
+          ? <DaysInput name={r.employeeName} value={boxOf(r)} max={max} absent={!daily} onSave={onDays} onRefuse={onRefuse} />
+          : boxOf(r) ?? <span className="sl-none">–</span>}
+        {!daily && (!locked || !!r.absentDays) && <small>{r.absentDays === 1 ? "day absent" : "days absent"}</small>}
         {r.saving === "now" && <small>Saving…</small>}
         {r.saving === "done" && <small className="sl-ok">Saved</small>}
-        {error && <small className="sl-bad">{error} <button type="button" className="sl-retry" onClick={() => onDays(r.attendanceDays)}>Save again</button></small>}
+        {error && <small className="sl-bad">{error} <button type="button" className="sl-retry" onClick={() => onDays(boxOf(r))}>Save again</button></small>}
       </td>
-      <td className="r">{amt(r.gross)}</td>
+      <td className="r">{amt(r.gross)}{!daily && !!r.absentDays && <small className="sl-bad">−{amt(absentCut(r.monthlySalary, r.absentDays, monthYm))}</small>}</td>
       <td className="r">{amt(r.pfAmount)}</td>
       <td className="r">{amt(r.esiAmount)}</td>
       <td className="r">{other.length ? other.map((o) => <small key={o} style={{ marginTop: 0 }}>{o}</small>) : <span className="sl-none">–</span>}</td>
@@ -693,11 +729,14 @@ function PayRow({ r, locked, twin, lack, mark, monthYm, onDays, onEdit, onPerson
 }
 
 /** Enter and the arrow keys walk the column, as in a sheet. */
-function DaysInput({ name, value, max, onSave }: { name: string; value: number | null; max: number; onSave: (days: number | null) => void }) {
+function DaysInput({ name, value, max, absent, onSave, onRefuse }: { name: string; value: number | null; max: number; absent: boolean; onSave: (days: number | null) => void; onRefuse: (on: boolean) => void }) {
   const [text, setText] = useState(value == null ? "" : String(value));
   const [bad, setBad] = useState(false);
   const typing = useRef(false);
   useEffect(() => { if (!typing.current) { setText(value == null ? "" : String(value)); setBad(false); } }, [value]);
+  const tell = useRef(onRefuse);
+  tell.current = onRefuse;
+  useEffect(() => { tell.current(bad); return () => tell.current(false); }, [bad]);
 
   const done = () => {
     typing.current = false;
@@ -715,7 +754,8 @@ function DaysInput({ name, value, max, onSave }: { name: string; value: number |
   return (
     <>
       <input
-        className={`sl-days${value == null ? " need" : ""}`} inputMode="decimal" autoComplete="off" aria-label={`Days for ${name}`} aria-invalid={bad}
+        className={`sl-days${absent ? ` off${value ? " some" : ""}` : value == null ? " need" : ""}`} inputMode="decimal" autoComplete="off" placeholder={absent ? "0" : undefined}
+        aria-label={`Days ${absent ? "absent" : "worked"} for ${name}`} aria-invalid={bad}
         value={text}
         onFocus={(e) => e.currentTarget.select()}
         onChange={(e) => { typing.current = true; setText(e.target.value); }}
@@ -730,6 +770,49 @@ function DaysInput({ name, value, max, onSave }: { name: string; value: number |
   );
 }
 
+/* ── One person's advance, all or part of it ───────────────────────── */
+
+/** "The employee has 10,000 advance and we wish to cut 5,000 this month." */
+function CutAdvance({ r, monthYm, wait, onSave, onClose }: { r: SalaryPaymentRow; monthYm: string; wait: boolean; onSave: (amount: string) => void; onClose: () => void }) {
+  const [text, setText] = useState(r.advance ? String(r.advance) : "");
+  const cut = Number(text.replace(/,/g, "")) || 0;
+  const noDays = !isFixed(r) && r.attendanceDays == null;
+  const pay = r.net + r.advance;
+  const half = Math.round(r.advanceOpen / 2);
+  // At exactly the pay nothing is left, and the bank refuses a ₹ 0 line.
+  const bad = cut < 0 ? "Type an amount." : cut > r.advanceOpen ? `Only ${inr(r.advanceOpen)} is left to cut.` : !noDays && cut > 0 && cut >= pay ? `The pay this month is ${inr(pay)}. Cut less than that, the bank does not accept a salary of ₹ 0.` : "";
+  const quick = (label: string, n: number) => <button type="button" aria-pressed={text !== "" && cut === n} onClick={() => setText(String(n))}>{label}</button>;
+  return (
+    <Veil>
+      <form className="sl-sheet" style={{ width: "min(460px, 100%)" }} role="dialog" aria-modal="true" aria-label={`Cut advance of ${r.employeeName}`} onSubmit={(e) => { e.preventDefault(); if (!bad && !wait && text.trim() !== "") onSave(String(cut)); }}>
+        <Who doing={`Cut advance from ${monthLabel(monthYm)} pay`} name={r.employeeName} father={r.fatherName} facts={[`Advance to cut: ${inr(r.advanceOpen)}`]} />
+        <div className="sl-sheet-body">
+          <div className="sl-form">
+            <label className="wide">Cut this month ₹<input className="sl-big" inputMode="decimal" autoComplete="off" autoFocus value={text} onChange={(e) => setText(e.target.value)} /></label>
+          </div>
+          <div className="sl-quick">
+            {quick(`Whole ${inr(r.advanceOpen)}`, r.advanceOpen)}
+            {r.advanceOpen > 1 && quick(`Half ${inr(half)}`, half)}
+            {r.advance > 0 && quick("Nothing this month", 0)}
+          </div>
+          {bad && <p className="sl-bad" style={{ margin: "12px 0 0", fontSize: 13 }}>{bad}</p>}
+          <div className="sl-sum">
+            <div><span>Pay this month</span><span>{noDays ? "Days not entered yet" : inr(pay)}</span></div>
+            <div><span>Advance cut</span><span>− {inr(cut)}</span></div>
+            {!noDays && <div><span>Bank will pay</span><span>{inr(pay - cut)}</span></div>}
+            <div><span>Advance left after this</span><span>{inr(Math.max(0, r.advanceOpen - cut))}</span></div>
+          </div>
+        </div>
+        <footer>
+          <span />
+          <button type="button" onClick={onClose} style={btnGhost}>Cancel</button>
+          <button type="submit" disabled={!!bad || wait || text.trim() === ""} style={{ ...btnPrimary, opacity: bad || wait || text.trim() === "" ? 0.5 : 1 }}>{wait ? "Saving days…" : cut ? `Cut ${inr(cut)}` : "Save"}</button>
+        </footer>
+      </form>
+    </Veil>
+  );
+}
+
 /* ── Overtime, advance and the rest, for one person ────────────────── */
 
 function EditSheet({ r, monthYm, locked, isBoss, onClose, onPerson, onSave, onRemove, onUnpay }: {
@@ -738,7 +821,7 @@ function EditSheet({ r, monthYm, locked, isBoss, onClose, onPerson, onSave, onRe
 }) {
   const start = (n: number | null) => (n ? String(n) : "");
   const [f, setF] = useState({
-    attendance_days: r.attendanceDays == null ? "" : String(r.attendanceDays),
+    days: boxOf(r) == null ? "" : String(boxOf(r)),
     ot_hours: start(r.otHours),
     ot_rate: r.otHours && r.otAmount ? String(Math.round((r.otAmount / r.otHours) * 100) / 100) : "",
     advance: start(r.advance), other_deduction: start(r.otherDeduction), addition: start(r.addition),
@@ -747,15 +830,18 @@ function EditSheet({ r, monthYm, locked, isBoss, onClose, onPerson, onSave, onRe
   const [asOpened] = useState(f);
   const [sure, setSure] = useState(false);
   const n = (v: string) => Number(v.replace(/,/g, "")) || 0;
-  const daily = r.salaryType === "variable";
+  const daily = !isFixed(r);
   const max = daysInSalaryMonth(monthYm);
-  const days = f.attendance_days.trim() === "" ? null : Number(f.attendance_days);
+  const days = f.days.trim() === "" ? null : Number(f.days);
   const daysBad = days != null && !(days >= 0 && days <= max);
   // Overtime that was saved without hours keeps its amount until it is touched.
   const otKept = f.ot_hours === start(r.otHours) && !f.ot_rate && !r.otHours;
   const otAmount = otKept ? r.otAmount : Math.round(n(f.ot_hours) * n(f.ot_rate) * 100) / 100;
-  const x = { otAmount, advance: n(f.advance), otherDeduction: n(f.other_deduction), addition: n(f.addition) };
-  const fig = payFigures(r, daysBad ? null : days, x, monthYm);
+  const okDays = daysBad ? null : days;
+  const x = { absentDays: daily ? null : okDays, otAmount, advance: n(f.advance), otherDeduction: n(f.other_deduction), addition: n(f.addition) };
+  const fig = payFigures(r, daily ? okDays : r.attendanceDays, x, monthYm);
+  const advBad = !locked && (x.advance < 0 || x.advance > r.advanceOpen);
+  const absentAmt = daily ? 0 : absentCut(r.monthlySalary, okDays, monthYm);
 
   const field = (key: keyof typeof f, label: string, wide = false, text = false) => (
     <label className={wide ? "wide" : undefined}>
@@ -769,7 +855,7 @@ function EditSheet({ r, monthYm, locked, isBoss, onClose, onPerson, onSave, onRe
     <Veil onMouseDown={onClose}>
       <form
         className="sl-sheet" style={{ width: "min(520px, 100%)" }} onMouseDown={(e) => e.stopPropagation()}
-        onSubmit={(e) => { e.preventDefault(); if (!locked && !daysBad) onSave({ ...f, ot_amount: String(otAmount) }); }}
+        onSubmit={(e) => { e.preventDefault(); if (!locked && !daysBad && !advBad) { const { days: d, ...rest } = f; onSave({ ...rest, [daily ? "attendance_days" : "absent_days"]: d, ot_amount: String(otAmount) }); } }}
       >
         <Who
           doing={`Pay for ${monthLabel(monthYm)}`} name={r.employeeName} father={r.fatherName}
@@ -780,17 +866,19 @@ function EditSheet({ r, monthYm, locked, isBoss, onClose, onPerson, onSave, onRe
         </Who>
         <div className="sl-sheet-body">
           <div className="sl-form">
-            {field("attendance_days", daily ? "Days worked" : "Days worked (does not change fixed salary)", true)}
+            {field("days", daily ? "Days worked" : "Days absent (cut from the salary)", true)}
             {daysBad && <span className="sl-bad wide" style={{ fontSize: 12.5 }}>{monthLabel(monthYm)} has {max} days.</span>}
             {field("ot_hours", "Overtime hours")}
             {field("ot_rate", "Overtime ₹ per hour")}
-            {field("advance", "Advance to cut ₹")}
+            {(r.advanceOpen > 0 || r.advance > 0) && field("advance", locked ? "Advance cut ₹" : `Advance to cut ₹ (${inr(r.advanceOpen)} left)`, true)}
+            {advBad && <span className="sl-bad wide" style={{ fontSize: 12.5 }}>Only {inr(r.advanceOpen)} of advance is left to cut.</span>}
             {field("other_deduction", "Other cut ₹")}
-            {field("addition", "Bonus or extra ₹", true)}
+            {field("addition", "Bonus or extra ₹")}
             {field("remarks", "Remarks (printed on the PF register)", true, true)}
             {field("note", "Note for the office", true, true)}
           </div>
           <div className="sl-sum">
+            {absentAmt > 0 && <><div><span>Salary</span><span>{inr(r.monthlySalary)}</span></div>{line(`${daysText(okDays ?? 0)} absent`, absentAmt, "− ")}</>}
             <div><span>Earned</span><span>{inr(fig.gross)}</span></div>
             {line("PF", fig.pfAmount, "− ")}{line("ESI", fig.esiAmount, "− ")}{line("TDS", fig.tdsAmount, "− ")}
             {line("Overtime", otAmount, "+ ")}{line("Bonus or extra", x.addition, "+ ")}{line("Advance", x.advance, "− ")}{line("Other cut", x.otherDeduction, "− ")}

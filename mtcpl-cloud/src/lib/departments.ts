@@ -107,7 +107,7 @@ export const DEPARTMENTS: ReadonlyArray<{
     label: "Employees",
     icon: "👥",
     landingHref: "/salary",
-    tooltip: "Employees · salary batches · PF / ESI records · HDFC bank sheet",
+    tooltip: "Employees · advances · salary batches · ID cards · HDFC bank sheet",
   },
   {
     // Mig 204 — Vehicles: company vehicle document management. EMI monitor,

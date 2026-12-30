@@ -3,10 +3,10 @@
 /**
  * Employees department — client views (mig 189 + 193 + 194, Daksh Jul 2026).
  *
- * Split across THREE pages, each rendering one exported view:
- *   /salary          → <EmployeesView>   (master, one unit at a time — employees-view.tsx)
- *   /salary/pay      → <PayView>         (a month, then one batch — pay-view.tsx)
- *   /salary/records  → <RecordsView>     (Salary paid · PF · ESI, 3 sections)
+ * The pages, and the view each one renders:
+ *   /salary                → <EmployeesView>  (master, one unit at a time — employees-view.tsx)
+ *   /salary/employee/[id]  → <PersonView>     (everything about one person — person-view.tsx)
+ *   /salary/pay            → <PayView>        (a month, then one batch — pay-view.tsx)
  *
  * The employee form is employee-sheet.tsx, used by the first two. Shared sub-components + helpers live here too.
  */
@@ -16,40 +16,23 @@ import Link from "next/link";
 import { FinanceLoadingOverlay } from "@/components/finance-loading-overlay";
 import { designationColor } from "@/lib/salary-designation-color";
 import { compareUnits } from "@/lib/salary-units";
-import { useStillBackground } from "@/lib/use-still-background";
-import { KpiCard, KpiRow, segStyle, NO_DESIG, NO_ORG } from "./_ui/salary-ui";
-import type { SalaryEmployee, SalaryPaymentRow, SalaryBatch, PaidRow, PendingBatch } from "./salary-types";
+import { NO_DESIG, NO_ORG } from "./_ui/salary-ui";
+import { dayLong, dayShort, daysText, inr, monthLabel, people } from "./salary-format";
+import type { SalaryPaymentRow, PendingBatch } from "./salary-types";
 import { Confirm, SalaryStyles } from "./_ui/salary-parts";
 import { dropSalaryBatchAction, approveSalaryBatchAction } from "./actions";
 
-export type { SalaryEmployee, SalaryPaymentRow, SalaryBatch, PaidRow };
-
 /* ── helpers + styles ──────────────────────────────────────────────── */
 
-export const inr = (n: number) => `₹ ${n.toLocaleString("en-IN", { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
-export const monthLabel = (ym: string) => {
-  const [y, m] = ym.split("-").map(Number);
-  return new Date(Date.UTC(y, (m || 1) - 1, 1)).toLocaleDateString("en-IN", { month: "long", year: "numeric", timeZone: "UTC" });
-};
-const monthShort = (key: string) => {
-  const [y, m] = key.split("-").map(Number);
-  return new Date(Date.UTC(y, (m || 1) - 1, 1)).toLocaleDateString("en-IN", { month: "short", year: "numeric", timeZone: "UTC" });
-};
+export { inr, monthLabel, dayShort, dayLong, people, daysText };
+
 export const shiftMonth = (ym: string, delta: number): string => {
   const [y, m] = ym.split("-").map(Number);
   const d = new Date(Date.UTC(y, (m || 1) - 1 + delta, 1));
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
 };
-export const dayShort = (iso: string | null) => {
-  if (!iso) return null;
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? null : d.toLocaleDateString("en-IN", { day: "numeric", month: "short" });
-};
-
-const inp: React.CSSProperties = { padding: "9px 11px", fontSize: 13, border: "1px solid var(--border)", borderRadius: 9, background: "var(--bg)", color: "var(--text)", width: "100%" };
 export const btnPrimary: React.CSSProperties = { fontSize: 13, fontWeight: 800, padding: "10px 18px", borderRadius: 10, border: "none", color: "#fff", background: "var(--gold-dark)", cursor: "pointer", whiteSpace: "nowrap" };
 export const btnGhost: React.CSSProperties = { fontSize: 12.5, fontWeight: 700, padding: "9px 14px", borderRadius: 9, border: "1px solid var(--border)", background: "var(--bg)", color: "var(--text)", cursor: "pointer", whiteSpace: "nowrap" };
-export const searchInp: React.CSSProperties = { ...inp, flex: "1 1 240px", maxWidth: 380 };
 
 /** Page hero — title + optional right slot, and a green toast when present. */
 export function Hero({ icon, title, subtitle, right, toast }: { icon: string; title: string; subtitle: string; right?: React.ReactNode; toast?: string }) {
@@ -90,75 +73,6 @@ export function groupByOrgDesig<T>(items: T[], getOrg: (t: T) => string | null, 
     });
   const showOrg = orgGroups.length > 1 || (orgGroups.length === 1 && orgGroups[0].org !== NO_ORG);
   return { orgGroups, showOrg };
-}
-
-const caret = (open: boolean, color: string): React.CSSProperties => ({ fontSize: 11, transform: open ? "rotate(90deg)" : "none", transition: "transform .12s", color, display: "inline-block", width: 12 });
-
-const bandCount: React.CSSProperties = { fontWeight: 700, color: "var(--muted)" };
-
-type TimelineEvent = { id: string; action: string; createdAt: string; actor: string | null; added: boolean; changes: Array<{ field: string; from: string; to: string }> };
-
-/** Owner/dev-only change history for one employee — fetched on open from
- *  /api/salary/employee-timeline. Shows added + each edit's field diffs so you
- *  can see salary rises and other changes over time. */
-export function EmployeeTimelineModal({ emp, onClose }: { emp: SalaryEmployee; onClose: () => void }) {
-  const [events, setEvents] = useState<TimelineEvent[] | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-  useEffect(() => {
-    let alive = true;
-    fetch(`/api/salary/employee-timeline?id=${emp.id}`, { cache: "no-store" })
-      .then((r) => r.json())
-      .then((j) => { if (!alive) return; j.ok ? setEvents(j.events as TimelineEvent[]) : setErr(j.error || "Could not load the timeline."); })
-      .catch(() => { if (alive) setErr("Could not load the timeline."); });
-    return () => { alive = false; };
-  }, [emp.id]);
-
-  const fmt = (v: string) => { const n = Number(v.replace(/,/g, "")); return v !== "" && /^[\d.]+$/.test(v) && Number.isFinite(n) ? n.toLocaleString("en-IN") : (v || "—"); };
-  const label = (ev: TimelineEvent) => ev.added ? "➕ Employee added" : ev.action === "salary_employee_activated" ? "▶ Re-activated" : ev.action === "salary_employee_deactivated" ? "⏸ Deactivated" : "✎ Edited";
-
-  useStillBackground();
-  return (
-    <div onMouseDown={onClose} style={{ position: "fixed", inset: 0, zIndex: 4000, background: "rgba(15,23,42,0.55)", display: "grid", placeItems: "center", padding: 16, overflowY: "auto" }}>
-      <div onMouseDown={(e) => e.stopPropagation()} style={{ width: "min(560px, 100%)", background: "var(--surface, #fff)", borderRadius: 16, padding: "20px 24px", boxShadow: "0 26px 60px rgba(0,0,0,0.35)", maxHeight: "90vh", overflowY: "auto" }}>
-        <div style={{ fontSize: 16, fontWeight: 900, marginBottom: 2 }}>🕑 {emp.name} — timeline</div>
-        <div style={{ fontSize: 11.5, color: "var(--muted)", marginBottom: 16 }}>Every change to this employee, newest first. Owner / developer only.</div>
-        {err ? (
-          <div style={{ fontSize: 12.5, color: "#b91c1c" }}>{err}</div>
-        ) : events === null ? (
-          <div style={{ fontSize: 12.5, color: "var(--muted)" }}>Loading…</div>
-        ) : events.length === 0 ? (
-          <div style={{ fontSize: 12.5, color: "var(--muted)" }}>No history recorded yet — changes appear here from now on.</div>
-        ) : (
-          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            {events.map((ev) => (
-              <div key={ev.id} style={{ borderLeft: "3px solid var(--gold-dark)", paddingLeft: 12 }}>
-                <div style={{ display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
-                  <span style={{ fontSize: 13, fontWeight: 800 }}>{label(ev)}</span>
-                  <span style={{ fontSize: 11, color: "var(--muted)" }}>{dayShort(ev.createdAt) || ""}{ev.actor ? ` · ${ev.actor}` : ""}</span>
-                </div>
-                {ev.added ? (
-                  <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 2 }}>Added to the employee master.</div>
-                ) : ev.changes.length === 0 ? (
-                  <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 2 }}>Saved (no tracked field changed).</div>
-                ) : (
-                  <ul style={{ margin: "4px 0 0", paddingLeft: 16, fontSize: 12 }}>
-                    {ev.changes.map((c, i) => (
-                      <li key={i} style={{ marginBottom: 2 }}>
-                        <strong>{c.field}</strong>: <span style={{ color: "#b91c1c", textDecoration: "line-through" }}>{fmt(c.from)}</span> → <span style={{ color: "#15803d", fontWeight: 700 }}>{fmt(c.to)}</span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-        <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 18 }}>
-          <button type="button" onClick={onClose} style={btnGhost}>Close</button>
-        </div>
-      </div>
-    </div>
-  );
 }
 
 export function Empty({ children }: { children: React.ReactNode }) {
@@ -303,179 +217,6 @@ export function SalaryApprovalsView({ batches, toast }: { batches: PendingBatch[
         <Confirm title={`Reject ${reject.label}?`} yes="Reject and delete" danger onClose={() => setReject(null)} onYes={() => { setReject(null); run(dropSalaryBatchAction, reject.id); }}>
           <p>The batch and the days entered in it are deleted. The employees themselves stay.</p>
         </Confirm>
-      )}
-    </div>
-  );
-}
-
-/* ═══════════════════ 📊 RECORDS VIEW ═══════════════════ */
-
-export function RecordsView({ employees, paidRows, toast }: { employees: SalaryEmployee[]; paidRows: PaidRow[]; toast?: string }) {
-  const [section, setSection] = useState<"paid" | "pf" | "esi">("paid");
-  return (
-    <div>
-      <Hero icon="" title="Records" subtitle="Everything from paid months — salary paid, PF deducted and ESI deducted." toast={toast} />
-      <div style={{ display: "inline-flex", gap: 2, padding: 3, borderRadius: 9, background: "var(--bg)", border: "1px solid var(--border)", marginBottom: 18, flexWrap: "wrap" }}>
-        <button type="button" onClick={() => setSection("paid")} style={segStyle(section === "paid")}>📊 Salary paid</button>
-        <button type="button" onClick={() => setSection("pf")} style={segStyle(section === "pf")}>🏛 PF record</button>
-        <button type="button" onClick={() => setSection("esi")} style={segStyle(section === "esi")}>🏥 ESI record</button>
-      </div>
-      <RecordSection kind={section} employees={employees} paidRows={paidRows} />
-    </div>
-  );
-}
-
-/** Grouped (org → designation), collapsible, searchable per-employee record —
- *  one component for Salary-paid / PF / ESI. */
-function RecordSection({ kind, employees, paidRows }: { kind: "paid" | "pf" | "esi"; employees: SalaryEmployee[]; paidRows: PaidRow[] }) {
-  const [openEmp, setOpenEmp] = useState<string | null>(null);
-  const [q, setQ] = useState("");
-  // Both levels default OPEN, same as the Employees master — see the
-  // note there. Search force-opens both so the matched employee shows.
-  const [orgCollapsed, setOrgCollapsed] = useState<Set<string>>(new Set());
-  const [desigCollapsed, setDesigCollapsed] = useState<Set<string>>(new Set());
-  const toggleOrg = (k: string) => setOrgCollapsed((p) => { const n = new Set(p); n.has(k) ? n.delete(k) : n.add(k); return n; });
-  const toggleDesig = (k: string) => setDesigCollapsed((p) => { const n = new Set(p); n.has(k) ? n.delete(k) : n.add(k); return n; });
-
-  const amountOf = (r: PaidRow) => (kind === "paid" ? r.net : kind === "pf" ? r.pfAmount : r.esiAmount);
-  const enabledOf = (e: SalaryEmployee) => (kind === "paid" ? true : kind === "pf" ? e.pfEnabled : e.esiEnabled);
-  const NAME = kind === "paid" ? "Salary" : kind === "pf" ? "PF" : "ESI";
-  const numOf = (e: SalaryEmployee) => (kind === "pf" ? e.uan : kind === "esi" ? e.esiNumber : null);
-  const numLabel = kind === "pf" ? "UAN" : "ESI no.";
-
-  const rows = useMemo(() => paidRows.filter((r) => (kind === "paid" ? r.net !== 0 : amountOf(r) > 0)), [paidRows, kind]); // eslint-disable-line react-hooks/exhaustive-deps
-  const byEmp = useMemo(() => {
-    const m = new Map<string, PaidRow[]>();
-    for (const r of rows) { const a = m.get(r.employeeId) ?? []; a.push(r); m.set(r.employeeId, a); }
-    return m;
-  }, [rows]);
-  const withIt = employees.filter((e) => (kind === "paid" ? byEmp.has(e.id) : enabledOf(e) || byEmp.has(e.id)));
-  const grand = rows.reduce((a, r) => a + amountOf(r), 0);
-
-  // Month-wise summary (Salary paid) — quick totals across the top.
-  const monthTotals = useMemo(() => {
-    if (kind !== "paid") return [];
-    const m = new Map<string, number>();
-    for (const r of rows) m.set(r.month, (m.get(r.month) ?? 0) + r.net);
-    return [...m.entries()].sort((a, b) => b[0].localeCompare(a[0]));
-  }, [rows, kind]);
-
-  const needle = q.trim().toLowerCase();
-  const filtered = needle ? withIt.filter((e) => [e.name, e.designation, e.organization, numOf(e), e.accountNumber].some((v) => (v ?? "").toLowerCase().includes(needle))) : withIt;
-  const { orgGroups, showOrg } = groupByOrgDesig(filtered, (e) => e.organization, (e) => e.designation);
-  const searching = needle.length > 0;
-  const orgOpen = (k: string) => searching || !orgCollapsed.has(k);
-  const desigOpen = (k: string) => searching || !desigCollapsed.has(k);
-
-  const groupTotal = (emps: SalaryEmployee[]) => emps.reduce((a, e) => a + (byEmp.get(e.id) ?? []).reduce((s, r) => s + amountOf(r), 0), 0);
-
-  const card = (e: SalaryEmployee) => {
-    const empRows = (byEmp.get(e.id) ?? []).slice().sort((a, b) => b.month.localeCompare(a.month));
-    const total = empRows.reduce((a, r) => a + amountOf(r), 0);
-    const isCardOpen = openEmp === e.id;
-    return (
-      // No coloured left rule and no designation chip. Every card in a
-      // group carried the same hue and repeated the heading three
-      // lines above it — a stripe and a tag that said what the caption
-      // had already said.
-      <div key={e.id} style={{ border: "1px solid var(--border)", borderRadius: 12, overflow: "hidden", background: "var(--surface)", boxShadow: "var(--shadow)" }}>
-        <button type="button" onClick={() => setOpenEmp(isCardOpen ? null : e.id)} style={{ width: "100%", display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", padding: "12px 14px", background: "var(--bg)", border: "none", cursor: "pointer", textAlign: "left", color: "var(--text)" }}>
-          <span style={caret(isCardOpen, "var(--muted)")}>▶</span>
-          <span style={{ fontSize: 14, fontWeight: 800 }}>{e.name}</span>
-          {numOf(e) && <span style={{ fontSize: 11, fontFamily: "ui-monospace, monospace", color: "var(--muted)" }}>{numLabel} {numOf(e)}</span>}
-          <span style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)" }}>{empRows.length} month{empRows.length !== 1 ? "s" : ""}</span>
-          <span style={{ marginLeft: "auto", fontSize: 14, fontWeight: 800, fontFamily: "ui-monospace, monospace", color: "#15803d" }}>{inr(total)}</span>
-        </button>
-        {isCardOpen && (
-          <div style={{ padding: "8px 14px 14px", overflowX: "auto" }}>
-            {empRows.length === 0 ? (
-              <div style={{ fontSize: 12, color: "var(--muted)" }}>Nothing yet — appears once a month with {NAME} is marked paid.</div>
-            ) : (
-              <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 340 }}>
-                <thead><tr>
-                  {["Month", "Paid on", NAME].map((h, i) => (
-                    <th key={h} style={{ textAlign: i === 2 ? "right" : "left", padding: "6px 9px", fontSize: 10, fontWeight: 800, textTransform: "uppercase", letterSpacing: "0.04em", color: "var(--muted)", borderBottom: "2px solid var(--border)", whiteSpace: "nowrap" }}>{h}</th>
-                  ))}
-                </tr></thead>
-                <tbody>
-                  {empRows.map((r) => (
-                    <tr key={r.month}>
-                      <td style={{ padding: "7px 9px", fontSize: 12.5, fontWeight: 700, borderBottom: "1px solid var(--border)", whiteSpace: "nowrap" }}>{monthLabel(r.month)}</td>
-                      <td style={{ padding: "7px 9px", fontSize: 12, color: "var(--muted)", borderBottom: "1px solid var(--border)", whiteSpace: "nowrap" }}>{dayShort(r.paidAt) || "—"}</td>
-                      <td style={{ padding: "7px 9px", fontSize: 13, fontWeight: 800, fontFamily: "ui-monospace, monospace", textAlign: "right", borderBottom: "1px solid var(--border)" }}>{inr(amountOf(r))}</td>
-                    </tr>
-                  ))}
-                  <tr>
-                    <td colSpan={2} style={{ padding: "7px 9px", fontSize: 11.5, fontWeight: 900, borderTop: "2px solid var(--border)" }}>Total · {empRows.length} month{empRows.length === 1 ? "" : "s"}</td>
-                    <td style={{ padding: "7px 9px", fontSize: 13.5, fontWeight: 900, fontFamily: "ui-monospace, monospace", textAlign: "right", borderTop: "2px solid var(--border)", color: "#15803d" }}>{inr(total)}</td>
-                  </tr>
-                </tbody>
-              </table>
-            )}
-          </div>
-        )}
-      </div>
-    );
-  };
-
-  return (
-    <div>
-      <KpiRow>
-        <KpiCard label={`${NAME} till date`} value={inr(grand)} sub={`${withIt.length} employee${withIt.length === 1 ? "" : "s"}`} tone="success" icon={kind === "paid" ? "💸" : kind === "pf" ? "🏛" : "🏥"} />
-        <KpiCard label="Months on record" value={String(new Set(rows.map((r) => r.month)).size)} tone="neutral" icon="📅" />
-      </KpiRow>
-
-      {kind === "paid" && monthTotals.length > 0 && (
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 14 }}>
-          {monthTotals.map(([m, t]) => (
-            <span key={m} style={{ fontSize: 12, fontWeight: 700, padding: "6px 11px", borderRadius: 999, border: "1px solid var(--border)", background: "var(--bg)" }}>
-              <span style={{ color: "var(--muted)" }}>{monthShort(m)}</span> · <span style={{ fontFamily: "ui-monospace, monospace", fontWeight: 800 }}>{inr(t)}</span>
-            </span>
-          ))}
-        </div>
-      )}
-
-      {withIt.length > 0 && (
-        <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginBottom: 12 }}>
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={`Search name, designation, site${kind !== "paid" ? `, ${numLabel}` : ""}…`} style={searchInp} />
-          {q && <span style={{ fontSize: 12, color: "var(--muted)" }}>{filtered.length} of {withIt.length}</span>}
-        </div>
-      )}
-
-      {withIt.length === 0 ? (
-        <Empty>No {NAME} on record yet — it builds itself once a batch is marked paid.</Empty>
-      ) : filtered.length === 0 ? (
-        <Empty>No employee matches &ldquo;{q}&rdquo;.</Empty>
-      ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-          {orgGroups.map((og) => {
-            const oKey = `o:${og.org}`;
-            const oOpen = orgOpen(oKey);
-            return (
-              <div key={og.org} style={{ display: "flex", flexDirection: "column", gap: 9 }}>
-                {showOrg && (
-                  <button type="button" onClick={() => toggleOrg(oKey)} style={{ display: "flex", alignItems: "center", gap: 8, padding: "9px 12px", borderRadius: 10, background: "var(--bg)", color: "var(--text)", border: "1px solid var(--border)", borderLeft: "3px solid var(--gold-dark)", fontSize: 12, fontWeight: 900, letterSpacing: "0.04em", cursor: "pointer", textAlign: "left" }}>
-                    <span style={caret(oOpen, "var(--gold-dark)")}>▶</span> {og.org} <span style={bandCount}>· {og.count}</span>
-                    <span style={{ marginLeft: "auto", fontFamily: "ui-monospace, monospace" }}>{inr(groupTotal(og.desigGroups.flatMap(([, e]) => e)))}</span>
-                  </button>
-                )}
-                {oOpen && og.desigGroups.map(([desig, emps]) => {
-                  const dKey = `${oKey}|d:${desig}`;
-                  const dOpen = desigOpen(dKey);
-                  return (
-                    <div key={desig} style={{ display: "flex", flexDirection: "column", gap: 8, paddingLeft: showOrg ? 12 : 0 }}>
-                      <button type="button" onClick={() => toggleDesig(dKey)} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 10.5, fontWeight: 800, textTransform: "uppercase", letterSpacing: "0.07em", color: "var(--muted)", background: "none", border: "none", cursor: "pointer", textAlign: "left" }}>
-                        <span style={caret(dOpen, "currentColor")}>▶</span> {desig} <span style={{ opacity: 0.8 }}>· {emps.length}</span>
-                        <span style={{ marginLeft: "auto", fontFamily: "ui-monospace, monospace", color: "var(--muted)" }}>{inr(groupTotal(emps))}</span>
-                      </button>
-                      {dOpen && emps.map(card)}
-                    </div>
-                  );
-                })}
-              </div>
-            );
-          })}
-        </div>
       )}
     </div>
   );

@@ -5,7 +5,7 @@
  *
  * A completely SEPARATE department: employee master (bank + PF details),
  * monthly salary runs (draft → paid), and the PF record that falls out of the
- * paid rows. Touches ONLY salary_employees / salary_payments — nothing else.
+ * paid rows. Touches ONLY the salary_* tables — nothing else.
  *
  * Flow mirrors Finance's bank-excel habit:
  *   1. add employees once (bank a/c + IFSC + 20-char HDFC beneficiary name);
@@ -24,9 +24,10 @@ import { revalidatePath } from "next/cache";
 import ExcelJS from "exceljs";
 import { requireAuth } from "@/lib/auth";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
-import { canUseSalary, computePf, computeEsi, computeTds, earnedSalary, payFigures } from "@/lib/salary-permissions";
+import { advanceDue, advanceOpenTo, canUseSalary, computePf, computeEsi, computeTds, daysInSalaryMonth, earnedSalary, NO_ADVANCE, payFigures } from "@/lib/salary-permissions";
 import { logAudit } from "@/lib/audit";
-import { mapEmployee } from "./_data";
+import { loadAdvanceStandings, mapEmployee, mayCancelAdvance, PHOTO_BUCKET } from "./_data";
+import { inr, todayIst } from "./salary-format";
 import type { SavedDays } from "./salary-types";
 
 function txt(fd: FormData, key: string): string {
@@ -41,6 +42,7 @@ function num(fd: FormData, key: string): number {
 // ── Employee change timeline (owner/dev) — audit_logs entries carry a diff of
 // the tracked fields so the history reads "Monthly salary 30,000 → 35,000". ──
 const TRACKED_FIELDS: Array<{ key: string; label: string }> = [
+  { key: "name", label: "Name" },
   { key: "monthly_salary", label: "Monthly salary" }, { key: "daily_salary", label: "Daily salary" },
   { key: "salary_type", label: "Salary type" }, { key: "min_wage_rate", label: "Min wage rate" },
   { key: "designation", label: "Designation" }, { key: "organization", label: "Organization" },
@@ -51,6 +53,7 @@ const TRACKED_FIELDS: Array<{ key: string; label: string }> = [
   { key: "beneficiary_name", label: "Beneficiary" }, { key: "phone", label: "Phone" },
   { key: "uan", label: "UAN" }, { key: "esi_number", label: "ESI no." }, { key: "aadhaar", label: "Aadhaar" },
   { key: "father_name", label: "Father / husband" }, { key: "joined_on", label: "Joined on" },
+  { key: "blood_group", label: "Blood group" }, { key: "emergency_phone", label: "Emergency phone" },
 ];
 const NUMERIC_FIELDS = new Set(["monthly_salary", "daily_salary", "min_wage_rate", "pf_percent", "esi_percent", "tds_percent"]);
 function normField(key: string, v: unknown): string {
@@ -81,7 +84,18 @@ function monthKey(raw: string): string | null {
 
 /** Redirect back to the right Employees-dept PAGE keeping the working month. */
 function goBack(fd: FormData, fallbackPage: "employees" | "pay", toast: string, step = false): never {
+  // Saved from a person's own page: back to that person.
+  const person = txt(fd, "return_employee");
   const ym = txt(fd, "return_month");
+  if (/^[0-9a-f-]{36}$/i.test(person)) {
+    revalidatePath(`/salary/employee/${person}`);
+    // …which still knows the batch it was opened from.
+    const from = new URLSearchParams();
+    if (/^\d{4}-\d{2}$/.test(ym)) from.set("month", ym);
+    if (/^[0-9a-f-]{36}$/i.test(txt(fd, "return_batch"))) from.set("batch", txt(fd, "return_batch"));
+    from.set("toast", toast);
+    redirect(`/salary/employee/${person}?${from}`, RedirectType.replace);
+  }
   const page = (txt(fd, "return_page") || fallbackPage) === "pay" ? "pay" : "employees";
   const base = page === "pay" ? "/salary/pay" : "/salary";
   const q = new URLSearchParams();
@@ -162,6 +176,8 @@ export async function upsertSalaryEmployeeAction(formData: FormData): Promise<vo
     pf_enabled: txt(formData, "pf_enabled") === "1",
     joined_on: txt(formData, "joined_on") || null,
     notes: txt(formData, "notes") || null,
+    blood_group: txt(formData, "blood_group").toUpperCase().slice(0, 6) || null,
+    emergency_phone: txt(formData, "emergency_phone").slice(0, 20) || null,
   };
   // UAN / PF% inputs are disabled (thus NOT submitted) while "PF applicable"
   // is unchecked — only overwrite them when actually present, so unticking PF
@@ -221,7 +237,7 @@ export async function upsertSalaryEmployeeAction(formData: FormData): Promise<vo
  */
 async function refigurePay(admin: ReturnType<typeof createAdminSupabaseClient>, by: string, rowId: string, employeeId: string): Promise<boolean> {
   const { data } = await admin.from("salary_payments")
-    .select("id, batch_id, month, status, attendance_days, net, ot_amount, advance, other_deduction, addition, salary_employees(*)")
+    .select("id, batch_id, month, status, attendance_days, absent_days, net, ot_amount, advance, other_deduction, addition, salary_employees(*)")
     .eq("id", rowId).eq("employee_id", employeeId).maybeSingle();
   const r = data as unknown as (PayBasis & { batch_id: string | null; status: string; attendance_days: number | null; net: number }) | null;
   if (!r) return false;
@@ -236,13 +252,14 @@ async function refigurePay(admin: ReturnType<typeof createAdminSupabaseClient>, 
   return true;
 }
 
-type PayBasis = { month: string; ot_amount: unknown; advance: unknown; other_deduction: unknown; addition: unknown; salary_employees: Record<string, unknown> | null };
-/** A stored row's pay for these days, keeping its overtime, advance and the rest. */
+type PayBasis = { month: string; absent_days: number | null; ot_amount: unknown; advance: unknown; other_deduction: unknown; addition: unknown; salary_employees: Record<string, unknown> | null };
+/** A stored row's pay for these days worked, keeping its absent days, its
+ *  overtime, advance and the rest. */
 function rowPay(r: PayBasis, days: number | null) {
   const n = (v: unknown) => Number(v) || 0;
   return payFigures(
     mapEmployee(r.salary_employees ?? {}), days == null ? null : Number(days),
-    { otAmount: n(r.ot_amount), advance: n(r.advance), otherDeduction: n(r.other_deduction), addition: n(r.addition) },
+    { absentDays: r.absent_days == null ? null : n(r.absent_days), otAmount: n(r.ot_amount), advance: n(r.advance), otherDeduction: n(r.other_deduction), addition: n(r.addition) },
     String(r.month),
   );
 }
@@ -268,12 +285,92 @@ export async function deleteSalaryEmployeeAction(formData: FormData): Promise<vo
   if (!["owner", "developer"].includes(profile.role)) go("Only the owner can delete an employee");
   const id = txt(formData, "id");
   if (!id) go("Missing employee");
+  const [advances, { data: was }] = await Promise.all([
+    loadAdvanceStandings(admin, id),
+    admin.from("salary_employees").select("photo_path").eq("id", id).maybeSingle(),
+  ]);
+  // Deleting him would delete the record that he owes it.
+  const due = advanceDue(advances.get(id) ?? NO_ADVANCE);
+  if (due > 0) go(`Not deleted: an advance of ${inr(due)} is still to be cut. Use Deactivate, or cancel the advance first`);
   const { error } = await admin.from("salary_employees").delete().eq("id", id);
   if (error) go(`Could not delete: ${error.message}`);
+  const photo = (was as { photo_path: string | null } | null)?.photo_path;
+  if (photo) await admin.storage.from(PHOTO_BUCKET).remove([photo]).catch(() => {});
   // Audit AFTER the delete succeeds — never record a deletion that didn't happen.
   void logAudit(profile.id, "salary_employee_deleted", "salary_employee", id, {});
   revalidatePath("/salary");
+  // A refusal goes back to the person's page. Once deleted, there is none.
+  formData.delete("return_employee");
   go("Employee deleted (with their salary rows)");
+}
+
+// ── Advances and the photo, from a person's own page (mig 258) ──────
+
+/** Money handed over before payday. A record only: it pays nobody. */
+export async function giveAdvanceAction(formData: FormData): Promise<void> {
+  const { profile, admin } = await guard();
+  const go = (t: string): never => goBack(formData, "employees", t);
+  const employeeId = txt(formData, "return_employee");
+  const amount = num(formData, "amount");
+  const givenOn = txt(formData, "given_on");
+  if (!(amount > 0)) go("Not saved: enter the amount");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(givenOn) || givenOn > todayIst()) go("Not saved: check the date");
+  const { data, error } = await admin.from("salary_advances").insert({
+    employee_id: employeeId, amount, given_on: givenOn, method: txt(formData, "method") === "bank" ? "bank" : "cash",
+    note: txt(formData, "note").slice(0, 300) || null, created_by: profile.id,
+  } as never).select("id").single();
+  if (error) go(`Could not save: ${error.message}`);
+  void logAudit(profile.id, "salary_advance_given", "salary_advance", (data as unknown as { id: string }).id, { employee_id: employeeId, amount, given_on: givenOn });
+  go(`Advance of ${inr(amount)} added`);
+}
+
+/** Entered by mistake. The line stays on the timeline, crossed out. */
+export async function cancelAdvanceAction(formData: FormData): Promise<void> {
+  const { profile, admin } = await guard();
+  const go = (t: string): never => goBack(formData, "employees", t);
+  const id = txt(formData, "id");
+  const reason = txt(formData, "reason").slice(0, 300);
+  if (!reason) go("Not cancelled: write the reason");
+  const { data } = await admin.from("salary_advances").select("employee_id, amount, created_by, created_at").eq("id", id).is("cancelled_at", null).maybeSingle();
+  const a = data as { employee_id: string; amount: number; created_by: string | null; created_at: string } | null;
+  if (!a) return go("That advance is already cancelled");
+  if (!mayCancelAdvance({ createdBy: a.created_by, createdAt: a.created_at }, { id: profile.id, isBoss: ["owner", "developer"].includes(profile.role) }, todayIst())) {
+    go("Only the owner can cancel this advance now");
+  }
+  const st = (await loadAdvanceStandings(admin, a.employee_id)).get(a.employee_id) ?? NO_ADVANCE;
+  if (st.given - Number(a.amount) < st.cut + st.planned) go("Not cancelled: part of it is already cut from their salary");
+  const { data: done, error } = await admin.from("salary_advances")
+    .update({ cancelled_at: new Date().toISOString(), cancelled_by: profile.id, cancel_reason: reason } as never)
+    .eq("id", id).is("cancelled_at", null).select("id");
+  if (error) go(`Could not cancel: ${error.message}`);
+  if ((done ?? []).length === 0) go("That advance is already cancelled");
+  void logAudit(profile.id, "salary_advance_cancelled", "salary_advance", id, { employee_id: a.employee_id, amount: Number(a.amount), reason });
+  go(`Advance of ${inr(Number(a.amount))} cancelled`);
+}
+
+/** The photo as the browser cut it: a small JPEG, already in card shape. */
+export async function saveEmployeePhotoAction(formData: FormData): Promise<{ ok: true } | { ok: false; error: string }> {
+  const { profile } = await requireAuth();
+  if (!canUseSalary(profile)) return { ok: false, error: "Not allowed." };
+  const id = txt(formData, "id");
+  const file = formData.get("photo");
+  if (!/^[0-9a-f-]{36}$/i.test(id) || !(file instanceof File) || file.size === 0 || file.size > 2 * 1024 * 1024) return { ok: false, error: "The photo did not arrive. Try again." };
+  const bytes = Buffer.from(await file.arrayBuffer());
+  if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return { ok: false, error: "That is not a photo." };
+  const admin = createAdminSupabaseClient();
+  const { data: was } = await admin.from("salary_employees").select("photo_path").eq("id", id).maybeSingle();
+  if (!was) return { ok: false, error: "This employee is no longer here." };
+  // A new name each time, or the browser goes on showing the old face.
+  const path = `${id}/${crypto.randomUUID()}.jpg`;
+  const up = await admin.storage.from(PHOTO_BUCKET).upload(path, bytes, { contentType: "image/jpeg" });
+  if (up.error) return { ok: false, error: up.error.message };
+  const { error } = await admin.from("salary_employees").update({ photo_path: path } as never).eq("id", id);
+  if (error) return { ok: false, error: error.message };
+  const old = (was as { photo_path: string | null }).photo_path;
+  if (old) await admin.storage.from(PHOTO_BUCKET).remove([old]).catch(() => {});
+  void logAudit(profile.id, "salary_employee_photo", "salary_employee", id, {});
+  revalidatePath(`/salary/employee/${id}`);
+  return { ok: true };
 }
 
 // ── Monthly run ─────────────────────────────────────────────────────
@@ -354,7 +451,7 @@ export async function prepareSalaryBatchAction(formData: FormData): Promise<void
   const rows = fresh.map((e) => {
     // Fixed prefills the full monthly salary; a by-attendance employee starts
     // at 0 (attendance is null until recorded) — earnedSalary() encodes both.
-    const gross = earnedSalary({ monthlySalary: e.monthlySalary, dailySalary: e.dailySalary, salaryType: e.salaryType, attendanceDays: null, monthKey: month! });
+    const gross = earnedSalary({ monthlySalary: e.monthlySalary, dailySalary: e.dailySalary, salaryType: e.salaryType, attendanceDays: null, absentDays: null, monthKey: month! });
     const pf = computePf(gross, e.pfPercent, e.pfEnabled);
     const esi = computeEsi(gross, e.esiPercent, e.esiEnabled);
     const tds = computeTds(gross, e.tdsPercent, e.tdsEnabled);
@@ -390,16 +487,23 @@ export async function updateSalaryPaymentAction(formData: FormData): Promise<voi
   // here (the accountant only enters attendance + OT/advance/deduction/addition —
   // the earned base and PF are DERIVED, never typed).
   const { data: rowData, error: rErr } = await admin
-    .from("salary_payments").select("month, batch_id, salary_employees(*)").eq("id", id).maybeSingle();
+    .from("salary_payments").select("month, batch_id, employee_id, advance, attendance_days, absent_days, salary_employees(*)").eq("id", id).maybeSingle();
   if (rErr) go(`Could not load the row: ${rErr.message}`);
   if (!rowData) go("Row not found");
-  const r0 = rowData as unknown as { month: string; batch_id: string | null; salary_employees: Record<string, unknown> | null };
+  const r0 = rowData as unknown as { month: string; batch_id: string | null; employee_id: string; advance: number; attendance_days: number | null; absent_days: number | null; salary_employees: Record<string, unknown> | null };
   if (await rowBatchLocked(admin, r0.batch_id)) {
     go("The bank file for this batch is already downloaded, so amounts are locked. The owner can allow the file again first.");
   }
 
-  const attendanceRaw = txt(formData, "attendance_days");
-  const attendance = attendanceRaw === "" ? null : num(formData, "attendance_days");
+  // Days worked for daily pay, days absent for a fixed salary. Only the box
+  // that belongs to how the person is paid NOW is read.
+  const emp = mapEmployee(r0.salary_employees ?? {});
+  const fixed = emp.salaryType === "fixed";
+  const typed = (key: string, was: number | null) => (!formData.has(key) ? was : txt(formData, key) === "" ? null : num(formData, key));
+  const attendance = fixed ? r0.attendance_days : typed("attendance_days", r0.attendance_days);
+  const absent = fixed ? typed("absent_days", r0.absent_days) : null;
+  const max = daysInSalaryMonth(r0.month);
+  if ([attendance, absent].some((d) => d != null && !(d >= 0 && d <= max))) go(`Not saved: this month has ${max} days`);
   const otHoursRaw = txt(formData, "ot_hours");
   const ot = num(formData, "ot_amount");
   const advance = num(formData, "advance");
@@ -407,14 +511,15 @@ export async function updateSalaryPaymentAction(formData: FormData): Promise<voi
   const add = num(formData, "addition");
 
   const { gross, pfAmount: pf, esiAmount: esi, tdsAmount: tds, net } = payFigures(
-    mapEmployee(r0.salary_employees ?? {}), attendance,
-    { otAmount: ot, advance, otherDeduction: ded, addition: add }, r0.month,
+    emp, attendance, { absentDays: absent, otAmount: ot, advance, otherDeduction: ded, addition: add }, r0.month,
   );
+  const wrong = await advanceProblem(admin, r0.employee_id, Number(r0.advance) || 0, advance, fixed || attendance != null ? net : null);
+  if (wrong) go(`Not saved: ${wrong}`);
 
   const { data, error } = await admin.from("salary_payments")
     .update({
       gross, pf_amount: pf, esi_amount: esi, tds_amount: tds, ot_amount: ot, advance, other_deduction: ded, addition: add, net,
-      attendance_days: attendance,
+      attendance_days: attendance, absent_days: absent,
       ot_hours: otHoursRaw === "" ? null : num(formData, "ot_hours"),
       remarks: txt(formData, "remarks") || null,
       note: txt(formData, "note") || null,
@@ -428,8 +533,49 @@ export async function updateSalaryPaymentAction(formData: FormData): Promise<voi
   go("Saved");
 }
 
+/** Why this much advance cannot be cut from this pay, in words, or null.
+ *  `net` is what is left to pay after it, or null while days are missing. */
+async function advanceProblem(admin: ReturnType<typeof createAdminSupabaseClient>, employeeId: string, was: number, want: number, net: number | null): Promise<string | null> {
+  if (want < 0) return "the advance to cut can't be below zero";
+  if (want === 0) return null;
+  const open = advanceOpenTo((await loadAdvanceStandings(admin, employeeId)).get(employeeId) ?? NO_ADVANCE, was);
+  if (open <= 0) return "no advance is recorded for this person. Add it on their page first";
+  if (want > open) return `only ${inr(open)} of advance is left to cut`;
+  if (net != null && net < 0) return "the cut is more than this month's pay";
+  return null;
+}
+
+/** Cut all or part of a person's advance from one month's pay. 0 cuts none. */
+export async function cutAdvanceAction(formData: FormData): Promise<void> {
+  const { profile, admin } = await guard();
+  const go = (t: string): never => goBack(formData, "pay", t);
+  const id = txt(formData, "id");
+  const want = num(formData, "advance");
+  const { data } = await admin.from("salary_payments")
+    .select("id, batch_id, employee_id, month, attendance_days, absent_days, ot_amount, advance, other_deduction, addition, salary_employees(*)")
+    .eq("id", id).eq("status", "draft").maybeSingle();
+  const r = data as unknown as (PayBasis & { batch_id: string | null; employee_id: string; attendance_days: number | null }) | null;
+  if (!r) return go("Already paid or removed, so it can't be changed");
+  if (await rowBatchLocked(admin, r.batch_id)) go("The bank file for this batch is already downloaded, so amounts are locked. The owner can allow the file again first.");
+  const f = rowPay({ ...r, advance: want }, r.attendance_days);
+  const known = r.salary_employees?.salary_type !== "variable" || r.attendance_days != null;
+  const wrong = await advanceProblem(admin, r.employee_id, Number(r.advance) || 0, want, known ? f.net : null);
+  if (wrong) go(`Not saved: ${wrong}`);
+  const { data: done, error } = await admin.from("salary_payments")
+    .update({ advance: want, gross: f.gross, pf_amount: f.pfAmount, esi_amount: f.esiAmount, tds_amount: f.tdsAmount, net: f.net } as never)
+    .eq("id", id).eq("status", "draft").select("id");
+  if (error) go(`Could not save: ${error.message}`);
+  if ((done ?? []).length === 0) go("Already paid, so it can't be changed");
+  void logAudit(profile.id, "salary_payment_updated", "salary_payment", id, { advance: want, was: Number(r.advance) || 0, net: f.net });
+  revalidatePath("/salary");
+  go(want ? `${inr(want)} of advance will be cut` : "No advance will be cut this month");
+}
+
 /**
  * Days worked, for as many people as were typed since the last save.
+ * For a fixed salary the number is days ABSENT, and `absent` says so: the
+ * screen and the database must agree which it is, or 26 days worked would
+ * be saved as 26 days cut.
  *
  * Called by the table itself while somebody types down the list, so it
  * answers with figures instead of redirecting: a page reload per person
@@ -439,45 +585,48 @@ export async function updateSalaryPaymentAction(formData: FormData): Promise<voi
  */
 export async function saveDaysAction(
   batchId: string,
-  entries: Array<{ id: string; days: number | null }>,
+  entries: Array<{ id: string; days: number | null; absent: boolean }>,
 ): Promise<{ ok: true; rows: SavedDays[] } | { ok: false; error: string }> {
   const { profile } = await requireAuth();
   if (!canUseSalary(profile)) return { ok: false, error: "Not allowed." };
-  const want = new Map<string, number | null>();
+  const want = new Map<string, { days: number | null; absent: boolean }>();
   for (const e of Array.isArray(entries) ? entries.slice(0, 500) : []) {
     const days = e.days == null ? null : Math.round(Number(e.days) * 100) / 100;
     // 62 is a typing guard ("265"), not a rule about how much a man may work.
     if (days != null && !(days >= 0 && days <= 62)) return { ok: false, error: "Check the number of days." };
-    want.set(String(e.id), days);
+    want.set(String(e.id), { days, absent: !!e.absent });
   }
   if (!batchId || want.size === 0) return { ok: false, error: "Nothing to save." };
 
   const admin = createAdminSupabaseClient();
   const [rowsRes, locked] = await Promise.all([
     admin.from("salary_payments")
-      .select("id, month, ot_amount, advance, other_deduction, addition, salary_employees(*)")
+      .select("id, month, attendance_days, absent_days, ot_amount, advance, other_deduction, addition, salary_employees(*)")
       .eq("batch_id", batchId).eq("status", "draft").in("id", [...want.keys()]),
     rowBatchLocked(admin, batchId),
   ]);
   if (locked) return { ok: false, error: "The bank file is already downloaded, so days are locked." };
   if (rowsRes.error) return { ok: false, error: rowsRes.error.message };
-  const rows = (rowsRes.data ?? []) as unknown as Array<PayBasis & { id: string }>;
+  const rows = (rowsRes.data ?? []) as unknown as Array<PayBasis & { id: string; attendance_days: number | null }>;
   if (rows.length < want.size) return { ok: false, error: "Someone was paid or removed meanwhile. Reload the page." };
+  if (rows.some((r) => want.get(String(r.id))!.absent !== (r.salary_employees?.salary_type !== "variable"))) {
+    return { ok: false, error: "How this person is paid was changed. Reload the page." };
+  }
 
   const out: SavedDays[] = [];
   for (let i = 0; i < rows.length; i += 20) {
     const done = await Promise.all(rows.slice(i, i + 20).map(async (r) => {
       const id = String(r.id);
-      const days = want.get(id) ?? null;
-      const f = rowPay(r, days);
+      const { days, absent } = want.get(id)!;
+      const f = absent ? rowPay({ ...r, absent_days: days }, r.attendance_days) : rowPay(r, days);
       const { data, error } = await admin.from("salary_payments")
-        .update({ attendance_days: days, gross: f.gross, pf_amount: f.pfAmount, esi_amount: f.esiAmount, tds_amount: f.tdsAmount, net: f.net } as never)
+        .update({ ...(absent ? { absent_days: days } : { attendance_days: days }), gross: f.gross, pf_amount: f.pfAmount, esi_amount: f.esiAmount, tds_amount: f.tdsAmount, net: f.net } as never)
         .eq("id", id).eq("status", "draft").select("id");
       return !error && (data ?? []).length === 1 ? { id, days, ...f } : null;
     }));
     for (const d of done) if (d) out.push(d);
   }
-  if (out.length) void logAudit(profile.id, "salary_days_saved", "salary_batch", batchId, { rows: out.map((r) => ({ id: r.id, days: r.days, net: r.net })) });
+  if (out.length) void logAudit(profile.id, "salary_days_saved", "salary_batch", batchId, { rows: out.map((r) => ({ id: r.id, [want.get(r.id)!.absent ? "absent" : "days"]: r.days, net: r.net })) });
   if (out.length < rows.length) return { ok: false, error: "Some days did not save. Try again." };
   return { ok: true, rows: out };
 }
@@ -585,6 +734,9 @@ export async function markSalaryBatchPaidAction(formData: FormData): Promise<voi
   const { data: is } = await admin.from("salary_batches").select("hdfc_generated_at").eq("id", batchId).maybeSingle();
   if (!is) go("This batch was deleted. Nothing was marked as paid");
   if (((is as { hdfc_generated_at: string | null }).hdfc_generated_at ?? "") !== txt(formData, "filed_at")) go(BATCH_MOVED);
+  // Marked paid, a cut bigger than the pay would wipe out advance nobody gave back.
+  const { count: below } = await admin.from("salary_payments").select("id", { count: "exact", head: true }).eq("batch_id", batchId).eq("status", "draft").lt("net", 0);
+  if ((below ?? 0) > 0) go("Not marked as paid: someone's cuts are more than their pay. Fix it first");
   const now = new Date().toISOString();
   const { data, error } = await admin.from("salary_payments")
     .update({ status: "paid", paid_at: now, paid_by: profile.id } as never)

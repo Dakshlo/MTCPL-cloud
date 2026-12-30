@@ -19,7 +19,7 @@ import { NextRequest, NextResponse } from "next/server";
 import ExcelJS from "exceljs";
 
 import { requireAuth } from "@/lib/auth";
-import { canUseSalary, PF_WAGE_CEILING } from "@/lib/salary-permissions";
+import { canUseSalary, daysPresent, PF_WAGE_CEILING } from "@/lib/salary-permissions";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { designationColor } from "@/lib/salary-designation-color";
 import { logAudit } from "@/lib/audit";
@@ -55,12 +55,12 @@ export async function GET(req: NextRequest) {
       .from("salary_payments")
       // salary_employees(*) — pull every employee column so this stays resilient
       // if the organization column (mig 192) hasn't been added yet.
-      .select("gross, pf_amount, ot_amount, ot_hours, advance, net, attendance_days, remarks, salary_employees(*)")
+      .select("gross, pf_amount, ot_amount, ot_hours, advance, net, attendance_days, absent_days, remarks, salary_employees(*)")
       .eq("month", monthKey);
     if (error) return NextResponse.json({ ok: false, error: error.message }, { status: 500 });
 
-    type EmpJoin = { name: string; father_name: string | null; organization: string | null; designation: string | null; bank_name: string | null; ifsc: string | null; account_number: string | null; monthly_salary: number; pf_enabled: boolean };
-    type Row = { gross: number; pf_amount: number; ot_amount: number; ot_hours: number | null; advance: number; net: number; attendance_days: number | null; remarks: string | null; salary_employees: EmpJoin | EmpJoin[] | null };
+    type EmpJoin = { name: string; father_name: string | null; organization: string | null; designation: string | null; bank_name: string | null; ifsc: string | null; account_number: string | null; monthly_salary: number; salary_type: string | null; pf_enabled: boolean };
+    type Row = { gross: number; pf_amount: number; ot_amount: number; ot_hours: number | null; advance: number; net: number; attendance_days: number | null; absent_days: number | null; remarks: string | null; salary_employees: EmpJoin | EmpJoin[] | null };
     // Blank organizations / designations sort + group under these labels everywhere.
     const NO_ORG = "(No organization)";
     const NO_DESIG = "(No designation)";
@@ -80,7 +80,7 @@ export async function GET(req: NextRequest) {
         acc: e?.account_number ?? "",
         wageForPf: e?.pf_enabled ? Math.min(gross, PF_WAGE_CEILING) : 0,
         fixed: Number(e?.monthly_salary) || 0,
-        attendance: r.attendance_days == null ? null : Number(r.attendance_days),
+        attendance: daysPresent({ salaryType: e?.salary_type === "variable" ? "variable" : "fixed", attendanceDays: r.attendance_days, absentDays: r.absent_days }, monthKey),
         otHours: r.ot_hours == null ? null : Number(r.ot_hours),
         gross, pf, ot, advance,
         afterPf: n2(gross - pf),

@@ -56,7 +56,7 @@ export function computeTds(base: number, pct: number, enabled: boolean): number 
 // ── Fixed vs by-attendance pay ──────────────────────────────────────
 // The salary type is an EXPLICIT per-employee toggle (Daksh, Jul 2026 —
 // replaced the short-lived "designation Worker ⇒ by attendance" rule):
-//   fixed    → the full monthly salary, whatever the attendance;
+//   fixed    → the monthly salary, less any absent days (mig 258);
 //   variable → paid BY ATTENDANCE (days present ÷ days in month × salary).
 // Any designation can be either.
 
@@ -69,9 +69,31 @@ export function daysInSalaryMonth(monthKey: string): number {
   return new Date(Number(m[1]), Number(m[2]), 0).getDate();
 }
 
+/**
+ * What absent days take off a fixed salary (Daksh, Dec 2026: "they will add
+ * 3 days so it will calculate and deduct 3 days' salary").
+ *
+ * One day is the salary divided by the CALENDAR days of that month, the
+ * same length of month the by-days fallback below has always used. In whole
+ * rupees, like PF and ESI, so no fixed salary ends in paise.
+ */
+export function absentCut(monthlySalary: number, absentDays: number | null | undefined, monthKey: string): number {
+  const monthly = Math.max(0, Number(monthlySalary) || 0);
+  const month = daysInSalaryMonth(monthKey);
+  const absent = Math.min(Math.max(0, Number(absentDays) || 0), month);
+  return absent === month ? monthly : Math.round((monthly * absent) / month);
+}
+
+/** Days for the registers, which print days WORKED for everybody. A fixed
+ *  person's row holds the days they were absent instead. */
+export function daysPresent(r: { salaryType: "fixed" | "variable"; attendanceDays: number | null; absentDays: number | null }, monthKey: string): number | null {
+  if (r.salaryType === "variable" || r.absentDays == null) return r.attendanceDays;
+  return Math.max(0, daysInSalaryMonth(monthKey) - r.absentDays);
+}
+
 /** A row's EARNED base salary for the month, BEFORE OT / advances / deductions
  *  / PF / ESI:
- *    • fixed        → the full monthly salary, whatever the attendance;
+ *    • fixed        → the monthly salary, less the days they were absent;
  *    • by attendance → dailySalary × days present (mig 194). Falls back to the
  *                      legacy monthlySalary × (attendance ÷ days-in-month),
  *                      capped, when no daily rate is stored, so employees added
@@ -83,10 +105,13 @@ export function earnedSalary(args: {
   dailySalary?: number | null;
   salaryType: "fixed" | "variable";
   attendanceDays: number | null;
+  /** Fixed salary only. A daily man's absence is already in his days. */
+  absentDays: number | null;
   monthKey: string;
 }): number {
   if (args.salaryType !== "variable") {
-    return Math.round(Math.max(0, Number(args.monthlySalary) || 0) * 100) / 100;
+    const monthly = Math.max(0, Number(args.monthlySalary) || 0);
+    return Math.round((monthly - absentCut(monthly, args.absentDays, args.monthKey)) * 100) / 100;
   }
   if (args.attendanceDays == null || !Number.isFinite(args.attendanceDays)) return 0;
   const daily = Math.max(0, Number(args.dailySalary) || 0);
@@ -107,13 +132,36 @@ export function payFigures(
     pfEnabled: boolean; pfPercent: number; esiEnabled: boolean; esiPercent: number; tdsEnabled: boolean; tdsPercent: number;
   },
   attendanceDays: number | null,
-  x: { otAmount: number; advance: number; otherDeduction: number; addition: number },
+  x: { absentDays: number | null; otAmount: number; advance: number; otherDeduction: number; addition: number },
   monthKey: string,
 ): { gross: number; pfAmount: number; esiAmount: number; tdsAmount: number; net: number } {
-  const gross = earnedSalary({ monthlySalary: e.monthlySalary, dailySalary: e.dailySalary, salaryType: e.salaryType, attendanceDays, monthKey });
+  const gross = earnedSalary({ monthlySalary: e.monthlySalary, dailySalary: e.dailySalary, salaryType: e.salaryType, attendanceDays, absentDays: x.absentDays, monthKey });
   const pfAmount = computePf(gross, e.pfPercent, e.pfEnabled);
   const esiAmount = computeEsi(gross, e.esiPercent, e.esiEnabled);
   const tdsAmount = computeTds(gross, e.tdsPercent, e.tdsEnabled);
   const net = Math.round((gross - pfAmount - esiAmount - tdsAmount + x.otAmount - x.advance - x.otherDeduction + x.addition) * 100) / 100;
   return { gross, pfAmount, esiAmount, tdsAmount, net };
 }
+
+// ── Advances (mig 258) ──────────────────────────────────────────────
+
+/**
+ * Where a person's advance stands. Worked out every time and never stored:
+ * given is what salary_advances says, cut is what their salary rows say. So
+ * taking someone out of a batch gives the amount back by itself.
+ */
+export type AdvanceStanding = {
+  /** Everything ever given, cancelled entries left out. */
+  given: number;
+  /** Already taken back from a PAID salary. */
+  cut: number;
+  /** Put down to be cut in a month that is not paid yet. */
+  planned: number;
+};
+export const NO_ADVANCE: AdvanceStanding = { given: 0, cut: 0, planned: 0 };
+const whole = (n: number) => Math.round(n * 100) / 100;
+/** What they still owe today. */
+export const advanceDue = (a: AdvanceStanding) => whole(a.given - a.cut);
+/** The most one salary row may cut: what is owed, less what OTHER unpaid
+ *  months are already going to cut. */
+export const advanceOpenTo = (a: AdvanceStanding, rowAdvance: number) => Math.max(0, whole(a.given - a.cut - a.planned + rowAdvance));

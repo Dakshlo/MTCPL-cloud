@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, Suspense } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { isRefusal } from "@/lib/toast-tone";
 
 function ToastInner() {
   const searchParams = useSearchParams();
@@ -30,7 +31,7 @@ function ToastInner() {
 
   return (
     <div className={`toast-notification ${visible ? "toast-visible" : "toast-hidden"}`}>
-      <span className="toast-icon">✓</span>
+      <span className="toast-icon" style={isRefusal(message) ? { background: "#dc2626", color: "#fff" } : undefined}>{isRefusal(message) ? "!" : "✓"}</span>
       {message}
     </div>
   );

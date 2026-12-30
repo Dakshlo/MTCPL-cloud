@@ -1,5 +1,5 @@
 /**
- * Shown the instant somebody moves between Employees, Pay salary, Records
+ * Shown the instant somebody moves between Employees, Pay salary
  * and Approval.
  *
  * The app-wide loading screen does not cover that: it wraps the salary
