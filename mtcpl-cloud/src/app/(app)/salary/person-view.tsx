@@ -31,7 +31,7 @@ export function PersonView({ person, qr, organizations, designations, isBoss, fr
   const [box, setBox] = useState<"edit" | "advance" | "delete" | null>(null);
   const [wrong, setWrong] = useState<Advance | null>(null);
   const [reason, setReason] = useState("");
-  const [allEvents, setAllEvents] = useState(false);
+  const [whole, setWhole] = useState(false);
   const [line, setLine] = useState<"all" | "advance">("all");
 
   const act = (label: string, action: (fd: FormData) => Promise<void>, fields: Record<string, string> | FormData) => {
@@ -58,7 +58,9 @@ export function PersonView({ person, qr, organizations, designations, isBoss, fr
   const paid = months.filter((m) => m.status === "paid");
   const sum = (of: (m: PersonMonth) => number) => paid.reduce((a, m) => a + of(m), 0);
   const daily = e.salaryType === "variable";
-  const shown = allEvents ? events : events.slice(0, 12);
+  const count = onAdvances ? book.lines.length : events.length;
+  const show = <X,>(list: X[]) => (whole ? list : list.slice(0, FEW));
+  const pick = (to: "all" | "advance") => { setLine(to); setWhole(false); };
 
   return (
     <div>
@@ -161,24 +163,24 @@ export function PersonView({ person, qr, organizations, designations, isBoss, fr
           <section className="sp-box">
             {book.lines.length === 0 ? <h2>Timeline</h2> : (
               <div className="sp-switch" role="tablist" aria-label="Timeline">
-                <button type="button" role="tab" aria-selected={!onAdvances} onClick={() => setLine("all")}>Timeline</button>
-                <button type="button" role="tab" aria-selected={onAdvances} onClick={() => setLine("advance")}>Advance</button>
+                <button type="button" role="tab" aria-selected={!onAdvances} onClick={() => pick("all")}>Timeline</button>
+                <button type="button" role="tab" aria-selected={onAdvances} onClick={() => pick("advance")}>Advance</button>
               </div>
             )}
-            {onAdvances ? (
-              <ol className="sp-line">
-                {book.lines.map((l) => (
-                  <li key={l.id} className={l.tone}>
-                    <div><b className={l.gone ? "gone" : undefined}>{l.title}</b><em>{l.gone ? "" : `Balance ${inr(l.balance)}`}</em></div>
-                    {l.lines.map((x) => <span key={x}>{x}</span>)}
-                    <small>{[stamp(l.at), l.by].filter(Boolean).join(" · ")}{undo(l.advance)}</small>
-                  </li>
-                ))}
-              </ol>
-            ) : (
-              <>
+            <div className={whole ? "sp-scroll" : undefined} tabIndex={whole ? 0 : undefined}>
+              {onAdvances ? (
                 <ol className="sp-line">
-                  {shown.map((x) => (
+                  {show(book.lines).map((l) => (
+                    <li key={l.id} className={l.tone}>
+                      <div><b className={l.gone ? "gone" : undefined}>{l.title}</b><em>{l.gone ? "" : `Balance ${inr(l.balance)}`}</em></div>
+                      {l.lines.map((x) => <span key={x}>{x}</span>)}
+                      <small>{[stamp(l.at), l.by].filter(Boolean).join(" · ")}{undo(l.advance)}</small>
+                    </li>
+                  ))}
+                </ol>
+              ) : (
+                <ol className="sp-line">
+                  {show(events).map((x) => (
                     <li key={x.id} className={x.tone}>
                       <b>{x.title}</b>
                       {x.lines.map((l) => <span key={l}>{l}</span>)}
@@ -186,8 +188,12 @@ export function PersonView({ person, qr, organizations, designations, isBoss, fr
                     </li>
                   ))}
                 </ol>
-                {events.length > shown.length && <button type="button" className="sl-back" style={{ margin: "10px 0 0" }} onClick={() => setAllEvents(true)}>Show {events.length - shown.length} older</button>}
-              </>
+              )}
+            </div>
+            {count > FEW && (
+              <button type="button" className="sp-more" aria-expanded={whole} onClick={() => setWhole(!whole)}>
+                {whole ? "Show less" : `Show all ${count}`}
+              </button>
             )}
           </section>
         </div>
@@ -228,6 +234,10 @@ export function PersonView({ person, qr, organizations, designations, isBoss, fr
     </div>
   );
 }
+
+/** The timeline shows this many. The rest scroll inside the box: however long
+ *  somebody has worked here, it must not push the ID card down the page. */
+const FEW = 5;
 
 const fig = (n: number) => (n ? n.toLocaleString("en-IN", { maximumFractionDigits: 2 }) : "–");
 
@@ -374,6 +384,8 @@ function PersonStyles() {
 .sp-line span { display: block; font-size: 12.5px; overflow-wrap: anywhere; }
 .sp-line small { display: block; margin-top: 1px; font-size: 11.5px; color: var(--muted); }
 .sp-line small button { margin-left: 9px; padding: 0; border: none; background: none; cursor: pointer; font: inherit; font-weight: 700; color: var(--muted); text-decoration: underline; text-underline-offset: 2px; }
+.sp-scroll { max-height: min(440px, 70vh); margin-right: -12px; padding-right: 12px; overflow-y: auto; }
+.sp-more { width: 100%; margin-top: 14px; padding: 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); cursor: pointer; font: inherit; font-size: 13px; font-weight: 700; color: var(--gold-dark); }
 @container (max-width: 940px) { .sp-grid { grid-template-columns: minmax(0, 1fr); } }
 @container (max-width: 620px) { .sp-facts { grid-template-columns: minmax(0, 1fr); } .sp-box { padding: 15px 15px 17px; } .sp-months { margin: 0 -15px -17px; } }
 `}</style>
