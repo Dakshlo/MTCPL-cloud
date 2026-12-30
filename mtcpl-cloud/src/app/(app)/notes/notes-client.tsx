@@ -54,6 +54,7 @@ export function NotesClient({
   initialPrefs,
   initialOpenId = null,
   hasLock = false,
+  fontVars = "",
 }: {
   initialNotes: NoteRow[];
   initialPrefs: NotePrefs;
@@ -61,6 +62,8 @@ export function NotesClient({
   initialOpenId?: string | null;
   /** Does this person have a notepad password at all? (mig 249) */
   hasLock?: boolean;
+  /** The classes that carry the notebook's faces; see fonts.ts. */
+  fontVars?: string;
 }) {
   const [notes, setNotes] = useState<NoteRow[]>(initialNotes);
   const [prefs, setPrefs] = useState<NotePrefs>(initialPrefs);
@@ -574,7 +577,7 @@ export function NotesClient({
 
   return (
     <div
-      className="nb"
+      className={`nb ${fontVars}`}
       data-tree={treeOpen ? "open" : "shut"}
       data-page={openId ? "open" : "shut"}
       data-font={prefs.font}
@@ -734,7 +737,7 @@ export function NotesClient({
                   title="Undo (Ctrl+Z)"
                   aria-label="Undo"
                 >
-                  ↶
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M9 14 4 9l5-5" /><path d="M4 9h10a6 6 0 0 1 0 12h-3" /></svg>
                 </button>
                 <button
                   type="button"
@@ -743,7 +746,7 @@ export function NotesClient({
                   title="Redo (Ctrl+Shift+Z)"
                   aria-label="Redo"
                 >
-                  ↷
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="m15 14 5-5-5-5" /><path d="M20 9H10a6 6 0 0 0 0 12h3" /></svg>
                 </button>
               </div>
               <SaveLight status={status} />
@@ -1035,9 +1038,10 @@ function DuePicker({
 }
 
 const FONT_LABELS: Record<NoteFont, { name: string; hint: string }> = {
-  sans:  { name: "Default", hint: "Aa" },
-  serif: { name: "Serif",   hint: "Aa" },
-  mono:  { name: "Mono",    hint: "Aa" },
+  sans:  { name: "Clean",      hint: "Aa" },
+  serif: { name: "Book",       hint: "Aa" },
+  hand:  { name: "Handwriting", hint: "Aa" },
+  mono:  { name: "Typewriter", hint: "Aa" },
 };
 
 const SIZE_LABELS: Record<NoteSize, string> = { s: "Small", m: "Normal", l: "Large" };

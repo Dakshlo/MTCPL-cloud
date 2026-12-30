@@ -27,6 +27,17 @@ export type Block = {
   /** When it was marked done, ISO UTC. Lines ticked before Dec 2026
    *  have no date, and say nothing rather than guess one. */
   doneAt?: string;
+  /**
+   * number only: the day the point was written, "2026-12-30", in
+   * India. His father, Dec 2026: "2. 30/12/26 then whatever the task
+   * is", without having to type it.
+   *
+   * A field and not words in the text, so it cannot be half deleted,
+   * it travels with the point, and a reminder does not read it out.
+   * Points from before this have none, and show none: the day is not
+   * known, and a guess would look exactly like a fact.
+   */
+  madeOn?: string;
   /** The id of the point it sat under before Done took it to the top,
    *  "" if it was first. How "Not done" puts it back. */
   backTo?: string;
@@ -350,6 +361,35 @@ export function nextPointAt(blocks: Block[], i: number): number {
   return at;
 }
 
+/* ── The day a point was written ──────────────────────────────── */
+
+/** "2026-12-30", and a day that exists. */
+export function isDay(s: unknown): s is string {
+  if (typeof s !== "string" || !/^2\d{3}-\d{2}-\d{2}$/.test(s)) return false;
+  const t = Date.parse(`${s}T00:00:00Z`);
+  return Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === s;
+}
+
+/** "2026-12-30" → "30/12/26", the way he writes a date. */
+export function dmy(day: string): string {
+  return isDay(day) ? `${day.slice(8, 10)}/${day.slice(5, 7)}/${day.slice(2, 4)}` : "";
+}
+
+/**
+ * A numbered point gets its date with its first words, not when the
+ * number appears: a blank "7." left open at night and written in the
+ * next morning belongs to the morning.
+ */
+export function stamped(b: Block, today = todayInIndia()): Block {
+  return b.type === "number" && b.text.trim() && !b.madeOn ? { ...b, madeOn: today } : b;
+}
+
+/** The date, read from something we did not write. Like readDone, this
+ *  has to be used on the way in AND on the way out. */
+export function readMade(type: BlockType, r: Record<string, unknown>): Partial<Block> {
+  return type === "number" && isDay(r.madeOn) ? { madeOn: r.madeOn } : {};
+}
+
 export type LineState = {
   /** Done itself, or sitting under a point that is. */
   finished: boolean;
@@ -473,6 +513,7 @@ export function parseBlocks(raw: unknown): Block[] {
         ? { indent: indentOf(r as Pick<Block, "indent">) }
         : {}),
       ...readDone(type, r),
+      ...readMade(type, r),
       /**
        * A reminder line's clock has to come back too.
        *
@@ -563,7 +604,7 @@ export function subtreeIds(notes: NoteRow[], rootId: string): Set<string> {
  * notepad nobody has to learn was the whole brief.
  */
 
-export const NOTE_FONTS = ["sans", "serif", "mono"] as const;
+export const NOTE_FONTS = ["sans", "serif", "hand", "mono"] as const;
 export const NOTE_SIZES = ["s", "m", "l"] as const;
 
 export type NoteFont = (typeof NOTE_FONTS)[number];

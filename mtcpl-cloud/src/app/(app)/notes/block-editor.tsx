@@ -34,10 +34,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   BLOCK_TYPES, MAX_INDENT, REPEATS, REPEAT_LABELS, bulletAt, canIndent,
-  canMoveIn, canMoveOut, chipLabel, dayToInstant, depthOf, dueLabel, groupEnd,
-  indentOf, instantToDay, instantToTime, isDone, isListType, isOverdue,
+  canMoveIn, canMoveOut, chipLabel, dayToInstant, depthOf, dmy, groupEnd,
+  indentOf, instantToDay, instantToTime, isDay, isDone, isListType, isOverdue,
   lineStates, markDone, moveIn, moveOut, newBlock, nextPointAt, notDone,
-  numberAt, numberLabel, parseRepeat, progressOf, todayInIndia, whenLabel,
+  numberAt, numberLabel, parseRepeat, progressOf, stamped, todayInIndia, whenLabel,
   type Block, type BlockType, type Repeat,
 } from "@/lib/notes";
 
@@ -404,12 +404,12 @@ export function BlockEditor({
           md.indent || (canIndent(t) ? indentOf(b) : 0),
           ceilingUnder(i > 0 ? blocks[i - 1] : null),
         );
-        next[i] = {
-          ...b, type: t, text: t === "divider" ? "" : rest,
+        next[i] = stamped({
+          ...b, type: t, text: t === "divider" ? "" : rest, madeOn: undefined,
           ...(depth > 0 ? { indent: depth } : { indent: undefined }),
           ...(t === "todo" ? { checked: false } : {}),
           ...(t === "remind" ? {} : { remindAt: null, hasTime: false }),
-        };
+        });
         // A divider is not a place to stand: give it a line underneath.
         if (t === "divider" && !blocks[i + 1]) next.splice(i + 1, 0, newBlock());
         setBlocks(next);
@@ -424,7 +424,10 @@ export function BlockEditor({
 
     // Text only — never re-render the line being typed in.
     const next = blocks.slice();
-    next[i] = { ...b, text };
+    // Only the FIRST words bring the date. A point from before dates,
+    // or one whose date he took off, does not get today's for being
+    // corrected.
+    next[i] = b.text.trim() ? { ...b, text } : stamped({ ...b, text });
     setBlocks(next);
     onDirty();
   };
@@ -432,7 +435,7 @@ export function BlockEditor({
   const applySlash = (i: number, type: BlockType) => {
     const next = blocks.slice();
     next[i] = {
-      ...next[i], type, text: "",
+      ...next[i], type, text: "", madeOn: undefined,
       ...(canIndent(type) ? {} : { indent: undefined }),
       ...(type === "todo" ? { checked: false } : {}),
       ...(type === "remind" ? {} : { remindAt: null, hasTime: false }),
@@ -461,7 +464,7 @@ export function BlockEditor({
       // a list at all, so Enter walks back up the levels the way it
       // walked down them.
       if (depth > 0) { back(i); return; }
-      patch(i, { type: "p", checked: undefined });
+      patch(i, { type: "p", checked: undefined, madeOn: undefined });
       return;
     }
     const fresh = newBlock(carry ? b.type : "p", "", carry ? depth : 0);
@@ -483,6 +486,8 @@ export function BlockEditor({
     // done line is never cut in two: it is finished.
     if (!isDone(b)) {
       fresh.text = b.text.slice(to);
+      // Words that were already written keep the day they were written.
+      if (fresh.text.trim() && b.madeOn) fresh.madeOn = b.madeOn;
       next[i] = { ...b, text: b.text.slice(0, from) };
     }
     /**
@@ -552,7 +557,7 @@ export function BlockEditor({
               ...(md.type === "todo" ? { checked: false } : {}),
             }
           : newBlock("p", line);
-      made.push(made1);
+      made.push(stamped(made1));
       prev = made1;
     }
     const next = blocks.slice();
@@ -711,7 +716,7 @@ export function BlockEditor({
       // expects, and it saves them retyping the words.
       if (b.type !== "p" && b.text === "") {
         e.preventDefault();
-        patch(i, { type: "p", checked: undefined });
+        patch(i, { type: "p", checked: undefined, madeOn: undefined });
         return;
       }
       if (i > 0) {
@@ -738,7 +743,9 @@ export function BlockEditor({
           focusWanted.current = { id: blocks[k].id, at: "end" };
           return;
         }
-        next[i - 1] = { ...prev, text: prev.text + b.text };
+        // Joined onto a blank number, the words bring their own date.
+        const both = { ...prev, text: prev.text + b.text };
+        next[i - 1] = prev.text.trim() ? both : stamped({ ...both, madeOn: prev.madeOn ?? b.madeOn });
         next.splice(i, 1);
         setBlocks(next);
         onDirty();
@@ -847,7 +854,10 @@ export function BlockEditor({
         const isList = isListType(b.type);
         const done = isDone(b);
         const { finished, kids, kidsDone } = states[i];
-        const doneOn = done ? dueLabel(b.doneAt) : "";
+        // A blank number already shows the date it is about to get. A
+        // point from before dates shows nothing and stays where it was.
+        const dated = b.type === "number" && (!!b.madeOn || !b.text.trim());
+        const doneOn = done ? dmy(instantToDay(b.doneAt)) : "";
         const canIn = isList && canMoveIn(blocks, i);
         const canOut = isList && canMoveOut(blocks, i);
 
@@ -857,7 +867,8 @@ export function BlockEditor({
             className={`nb-row nb-row--${b.type}${isList ? " nb-row--list" : ""}${
               done ? " nb-row--done" : finished ? " nb-row--under" : ""}${
               isList && kids > 0 && depth === 0 ? " nb-row--head" : ""}${
-              doneOn || kidsDone > 0 ? " nb-row--note" : ""}`}
+              doneOn || kidsDone > 0 ? " nb-row--note" : ""}${
+              dated ? " nb-row--dated" : ""}`}
             /* A list line is only as wide as its words, so its buttons
                can sit beside them. The blank paper to the right still
                has to put the caret on the line. */
@@ -907,6 +918,12 @@ export function BlockEditor({
               </button>
             )}
 
+            {dated && (b.madeOn ? (
+              <MadeOn day={b.madeOn} onSet={(madeOn) => patch(i, { madeOn })} />
+            ) : (
+              <span className="nb-date nb-date--next" aria-hidden>{dmy(todayInIndia())}</span>
+            ))}
+
             <div
               ref={(el) => setRef(b.id, el)}
               className={`nb-line nb-line--${b.type}${done ? " nb-line--done" : ""}`}
@@ -924,9 +941,7 @@ export function BlockEditor({
             {/* One quiet fact after the words: when it was finished, or
                 how far along the points under it are. */}
             {doneOn ? (
-              <span className="nb-note">
-                done {doneOn === "Today" || doneOn === "Yesterday" ? doneOn.toLowerCase() : doneOn}
-              </span>
+              <span className="nb-note">done {doneOn}</span>
             ) : kidsDone > 0 && !finished && (
               <span className="nb-note" title={`${kidsDone} of the ${kids} under this are done`}>
                 {kidsDone}/{kids} done
@@ -963,6 +978,11 @@ export function BlockEditor({
                       Forward →
                     </SubButton>
                   </span>
+                )}
+                {b.type === "number" && !dated && !done && (
+                  <SubButton onPress={() => patch(i, { madeOn: todayInIndia() })} title="Put today's date on this point. Press the date to change it">
+                    + Date
+                  </SubButton>
                 )}
               </div>
             )}
@@ -1015,6 +1035,33 @@ export function BlockEditor({
       />
     </div>
     </>
+  );
+}
+
+/**
+ * The day a point was written, and the way to put it right.
+ *
+ * A real date field lies over the words with nothing of its own to
+ * see, so one press opens the browser's calendar on a laptop and the
+ * phone's own wheel on a phone. Clearing it there takes the date off.
+ */
+function MadeOn({ day, onSet }: { day: string; onSet: (day: string | undefined) => void }) {
+  return (
+    <span className="nb-date" title="Written on this day. Press to change it">
+      {dmy(day)}
+      <input
+        type="date"
+        tabIndex={-1}
+        value={day}
+        aria-label={`Written on ${dmy(day)}. Change the date`}
+        onClick={(e) => { try { e.currentTarget.showPicker(); } catch { /* older browser: it opens by itself */ } }}
+        onChange={(e) => {
+          const v = e.target.value;
+          if (!v) onSet(undefined);
+          else if (isDay(v)) onSet(v);
+        }}
+      />
+    </span>
   );
 }
 

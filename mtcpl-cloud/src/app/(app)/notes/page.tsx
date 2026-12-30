@@ -16,6 +16,7 @@ import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { canUseNotes } from "@/lib/notes-access";
 import { TREE_COLUMNS, notepadShut, readNotepadLock } from "@/lib/notes-lock";
 import { parsePrefs, type NoteRow } from "@/lib/notes";
+import { noteFonts } from "./fonts";
 import { NotesClient } from "./notes-client";
 import { NotesGate } from "./notes-gate";
 
@@ -107,6 +108,7 @@ export default async function NotesPage({
         // notepad never reaches this line.
         initialOpenId={openId && notes.some((x) => x.id === openId) ? openId : null}
         hasLock={!!lockRow}
+        fontVars={noteFonts}
       />
     </>
   );

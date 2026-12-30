@@ -28,7 +28,7 @@ import {
 } from "@/lib/notes-lock";
 import {
   BLOCK_TYPES, UNTITLED, canIndent, dayToInstant, indentOf, nextOccurrence,
-  parsePrefs, parseRepeat, readDone,
+  parsePrefs, parseRepeat, readDone, readMade,
   type Block, type BlockType, type NotePrefs, type NoteRow, type Repeat,
 } from "@/lib/notes";
 
@@ -151,6 +151,7 @@ export async function saveNoteAction(
       // would push a line off the side of the page for good.
       ...(canIndent(type) && indentOf(b ?? {}) > 0 ? { indent: indentOf(b ?? {}) } : {}),
       ...readDone(type, (b ?? {}) as Record<string, unknown>),
+      ...readMade(type, (b ?? {}) as Record<string, unknown>),
       ...(type === "remind"
         ? {
             // Must parse as a real instant, or the sweep would carry a

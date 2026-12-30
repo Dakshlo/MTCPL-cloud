@@ -186,7 +186,7 @@ export function NotesStyles() {
 
 .nb-title {
   flex: 1; min-width: 0; border: none; outline: none; background: none;
-  font: inherit; font-size: 38px; font-weight: 800; letter-spacing: -0.9px;
+  font-size: 38px; font-weight: 800; letter-spacing: -0.9px;
   line-height: 1.2; color: var(--text); padding: 3px 0;
 }
 /* Dark mode gives every input a surface; the title is not a box. */
@@ -199,16 +199,21 @@ export function NotesStyles() {
  * inside inherits. Headings and list markers are sized in em so they
  * stay in proportion at every size instead of needing a rule each.
  */
-.nb[data-font="serif"] .nb-doc, .nb[data-font="serif"] .nb-title {
-  font-family: Georgia, "Times New Roman", "Noto Serif", serif;
+.nb {
+  --face-sans: var(--nb-clean), system-ui, -apple-system, "Segoe UI", sans-serif;
+  --face-serif: var(--nb-book), Georgia, "Times New Roman", serif;
+  --face-hand: var(--nb-hand), "Segoe Print", "Bradley Hand", cursive;
+  --face-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --face: var(--face-sans);
 }
-.nb[data-font="mono"] .nb-doc, .nb[data-font="mono"] .nb-title {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-}
+.nb[data-font="serif"] { --face: var(--face-serif); }
+.nb[data-font="hand"] { --face: var(--face-hand); }
+.nb[data-font="mono"] { --face: var(--face-mono); }
+.nb-doc, .nb-title { font-family: var(--face); }
 .nb[data-size="s"] .nb-doc { font-size: 14.5px; }
 .nb[data-size="l"] .nb-doc { font-size: 18px; }
 
-.nb-doc { font-size: 16px; line-height: 1.68; color: var(--text); }
+.nb-doc { font-size: 16px; font-weight: 450; line-height: 1.68; color: var(--text); }
 .nb-row { position: relative; display: flex; align-items: flex-start; gap: 7px; }
 .nb-line {
   flex: 1; min-width: 0; outline: none; padding: 3px 2px;
@@ -263,8 +268,28 @@ export function NotesStyles() {
   border-radius: 8px;
 }
 .nb-row--note { --side: 112px; }
+.nb-row--dated { --day: 5.1em; }
 .nb-row--list .nb-line {
-  flex: 0 1 auto; min-width: 3.5em; max-width: calc(100% - 3em - var(--side));
+  flex: 0 1 auto; min-width: 3.5em; max-width: calc(100% - 3em - var(--day, 0px) - var(--side));
+}
+
+/* The day the point was written. One width for every date, so the
+   words after them line up down the list in any of the faces. */
+.nb-date {
+  position: relative; flex: 0 0 auto; box-sizing: border-box;
+  width: 5.6em; margin-top: 4px; padding: 0 0.35em; border-radius: 6px;
+  font-size: 0.8em; line-height: 2.05; font-weight: 500; text-align: center;
+  font-variant-numeric: tabular-nums; white-space: nowrap; user-select: none;
+  color: var(--muted);
+}
+.nb-date--next { opacity: 0.55; }
+.nb-date:not(.nb-date--next):hover, .nb-date:focus-within {
+  color: var(--text);
+  background: color-mix(in srgb, var(--gold) 18%, transparent);
+}
+.nb-date input {
+  position: absolute; inset: 0; width: 100%; height: 100%; min-width: 0;
+  margin: 0; padding: 0; border: none; opacity: 0; cursor: pointer; font-size: 16px;
 }
 .nb-row--list:not([data-indent]) { margin-top: 5px; }
 /* A point with points under it is a heading of a kind. */
@@ -298,7 +323,7 @@ export function NotesStyles() {
 .nb-tick:hover { background: #166534; }
 .nb-note {
   flex: 0 0 auto; align-self: flex-start; margin: 7px 0 0 4px; white-space: nowrap;
-  font-family: system-ui, -apple-system, sans-serif; font-size: 11.5px;
+  font-family: var(--face-sans); font-size: 12px; font-variant-numeric: tabular-nums;
   font-weight: 650; line-height: 1.5; color: #15803d; user-select: none;
 }
 [data-theme="dark"] .nb-note { color: #4ade80; }
@@ -339,7 +364,7 @@ export function NotesStyles() {
 .nb-subbtn {
   border: 1px solid var(--border); border-radius: 7px; background: var(--surface);
   padding: 3px 9px; cursor: pointer; white-space: nowrap; color: var(--muted);
-  font-family: system-ui, -apple-system, sans-serif; font-size: 12px;
+  font-family: var(--face-sans); font-size: 12px;
   font-weight: 700; line-height: 1.4;
 }
 .nb-subbtn:hover { border-color: var(--gold); color: var(--text); }
@@ -570,10 +595,11 @@ export function NotesStyles() {
 /* ── Undo / redo ───────────────────────────────────────────────── */
 .nb-undo { display: flex; gap: 1px; flex: 0 0 auto; }
 .nb-undo button {
-  width: 25px; height: 25px; border: none; border-radius: 6px;
-  background: none; cursor: pointer; color: var(--muted);
-  font-size: 14px; line-height: 1; padding: 0;
+  width: 28px; height: 28px; border: none; border-radius: 7px;
+  background: none; cursor: pointer; color: var(--text); padding: 0;
+  display: flex; align-items: center; justify-content: center;
 }
+.nb-undo svg { width: 17px; height: 17px; }
 .nb-undo button:hover:not(:disabled) {
   background: color-mix(in srgb, var(--gold) 16%, transparent); color: var(--text);
 }
@@ -604,7 +630,7 @@ export function NotesStyles() {
 }
 .nb-menu-sep { height: 1px; background: var(--border); margin: 10px 2px; }
 
-.nb-fonts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 12px; }
+.nb-fonts { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; margin-bottom: 12px; }
 .nb-font {
   display: flex; flex-direction: column; align-items: center; gap: 2px;
   padding: 9px 4px; border: 1px solid var(--border); border-radius: 9px;
@@ -620,9 +646,10 @@ export function NotesStyles() {
    sample rather than the word next to it. */
 .nb-font-aa { font-size: 19px; line-height: 1.1; }
 .nb-font-name { font-size: 10.5px; font-weight: 700; color: var(--muted); font-family: var(--font-sans, inherit); }
-.nb-font--sans  .nb-font-aa { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
-.nb-font--serif .nb-font-aa { font-family: Georgia, "Times New Roman", serif; }
-.nb-font--mono  .nb-font-aa { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.nb-font--sans  .nb-font-aa { font-family: var(--face-sans); }
+.nb-font--serif .nb-font-aa { font-family: var(--face-serif); }
+.nb-font--hand  .nb-font-aa { font-family: var(--face-hand); }
+.nb-font--mono  .nb-font-aa { font-family: var(--face-mono); }
 
 .nb-sizes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
 .nb-size {
@@ -742,6 +769,11 @@ export function NotesStyles() {
   .nb-bar { gap: 5px; }
   .nb-due-wrap { margin-left: 0; }
   .nb-due { max-width: 42vw; overflow: hidden; text-overflow: ellipsis; }
+  /* The words get the whole width. The done date keeps to the right
+     edge: beside short words, and on a line of its own under long
+     ones, which with two dates on the row would have had half. */
+  .nb-row--note { --side: 0px; }
+  .nb-note { margin: 5px 4px 3px auto; }
 }
 
 @media (max-width: 860px) {
