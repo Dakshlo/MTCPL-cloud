@@ -54,7 +54,7 @@ export async function GET(req: NextRequest) {
       // Mig 198 — owner approval gate. `null` = pending (blocked); `undefined`
       // (pre-migration) or a timestamp (approved) → allowed.
       if (b.approved_at === null) {
-        return NextResponse.json({ ok: false, error: "This batch is waiting for OWNER APPROVAL — the HDFC CSV is blocked until an owner approves it." }, { status: 409 });
+        return NextResponse.json({ ok: false, error: "The owner has not approved this batch yet." }, { status: 409 });
       }
       if (b.hdfc_generated_at) {
         return NextResponse.json({ ok: false, error: "This batch is already IN an HDFC FILE — re-downloading is blocked to prevent a duplicate payment. Owner can re-allow it if the file was lost." }, { status: 409 });
@@ -110,10 +110,12 @@ export async function GET(req: NextRequest) {
         .update({ hdfc_generated_at: new Date().toISOString(), hdfc_generated_by: profile.id } as never)
         .eq("id", batchId)
         .is("hdfc_generated_at", null)
+        // Sent back by the owner a moment ago: no file for amounts that are open again.
+        .not("approved_at", "is", null)
         .select("id");
       if (cErr) return NextResponse.json({ ok: false, error: cErr.message }, { status: 500 });
       if ((claimed ?? []).length === 0) {
-        return NextResponse.json({ ok: false, error: "This batch just went into an HDFC file in another tab — blocked to prevent a duplicate payment." }, { status: 409 });
+        return NextResponse.json({ ok: false, error: "This batch changed just now in another tab. Reload the page." }, { status: 409 });
       }
     }
 

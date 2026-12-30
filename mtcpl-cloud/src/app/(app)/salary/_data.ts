@@ -182,36 +182,33 @@ export async function loadBatches(admin: Admin, monthKey: string): Promise<{ bat
     hdfcGeneratedAt: (b.hdfc_generated_at as string | null) ?? null,
     paidAt: (b.paid_at as string | null) ?? null,
     createdAt: String(b.created_at ?? ""),
+    // Whatever is approved was sent, also if it was approved on the day
+    // sent_at arrived, by a page loaded before it.
+    sentAt: (b.sent_at as string | null) ?? (b.approved_at as string | null) ?? null,
     approvedAt: (b.approved_at as string | null) ?? null,
+    sentBackAt: (b.sent_back_at as string | null) ?? null,
+    sentBackNote: (b.sent_back_note as string | null) ?? null,
   }));
   return { batches, needs193: false, needs198 };
 }
 
-/** Every salary batch awaiting owner approval (across all months), newest first,
- *  with its employee count + total net — for the Batch-approval panel. Returns []
- *  (not an error) when mig 198 hasn't run yet. */
+/** Every batch that was sent to the owner and is not approved yet, newest
+ *  first, with how many people and how much. */
 export async function loadPendingApprovalBatches(admin: Admin): Promise<PendingBatch[]> {
   const { data, error } = await admin
-    .from("salary_batches").select("id, label, month, created_at").is("approved_at", null).order("created_at", { ascending: false });
-  if (error) return [];
-  const batches = (data ?? []) as Array<Record<string, unknown>>;
+    .from("salary_batches").select("id, label, month, sent_at").is("approved_at", null).not("sent_at", "is", null).order("sent_at", { ascending: false });
+  if (error) throw new Error(error.message);
+  const batches = (data ?? []) as Array<{ id: string; label: string | null; month: string; sent_at: string }>;
   if (batches.length === 0) return [];
-  const ids = batches.map((b) => String(b.id));
-  const { data: rows } = await admin
-    .from("salary_payments").select("batch_id, net, attendance_days, salary_employees(salary_type)").in("batch_id", ids);
-  const agg = new Map<string, { employees: number; net: number; noDays: number }>();
-  type Emp = { salary_type: string | null };
-  for (const r of (rows ?? []) as unknown as Array<{ batch_id: string; net: number; attendance_days: number | null; salary_employees: Emp | Emp[] | null }>) {
-    const a = agg.get(r.batch_id) ?? { employees: 0, net: 0, noDays: 0 };
-    const e = Array.isArray(r.salary_employees) ? r.salary_employees[0] : r.salary_employees;
-    a.employees += 1; a.net += Number(r.net) || 0;
-    if (e?.salary_type === "variable" && r.attendance_days == null) a.noDays += 1;
-    agg.set(r.batch_id, a);
+  const rows = await allRows<{ batch_id: string; net: number }>((a, b) =>
+    admin.from("salary_payments").select("batch_id, net").in("batch_id", batches.map((x) => x.id)).order("id").range(a, b));
+  const sum = new Map<string, { employees: number; net: number }>();
+  for (const r of rows) {
+    const x = sum.get(r.batch_id) ?? { employees: 0, net: 0 };
+    x.employees += 1; x.net += Number(r.net) || 0;
+    sum.set(r.batch_id, x);
   }
-  return batches.map((b) => {
-    const a = agg.get(String(b.id)) ?? { employees: 0, net: 0, noDays: 0 };
-    return { id: String(b.id), label: String(b.label ?? "Batch"), month: String(b.month ?? "").slice(0, 7), createdAt: String(b.created_at ?? ""), employees: a.employees, net: a.net, noDays: a.noDays };
-  });
+  return batches.map((b) => ({ id: b.id, label: b.label ?? "Batch", month: b.month.slice(0, 7), sentAt: b.sent_at, ...(sum.get(b.id) ?? { employees: 0, net: 0 }) }));
 }
 
 // ── Register of Wages (Form 11) — one shared computation for the Excel route
@@ -302,7 +299,7 @@ export async function loadWageRegister(
 // ── One person's page ───────────────────────────────────────────────
 
 /** Everything known about one person, for /salary/employee/[id]. */
-export async function loadPerson(admin: Admin, id: string, viewer: { id: string; isBoss: boolean }): Promise<Person | null> {
+export async function loadPerson(admin: Admin, id: string, isBoss: boolean): Promise<Person | null> {
   type Row = Record<string, unknown>;
   const [emp, pays, advs, logs] = await Promise.all([
     admin.from("salary_employees").select("*").eq("id", id).maybeSingle(),
@@ -336,12 +333,11 @@ export async function loadPerson(admin: Admin, id: string, viewer: { id: string;
     overtime: num(p.ot_amount), bonus: num(p.addition), otherCut: num(p.other_deduction), advance: num(p.advance), net: num(p.net),
   }));
 
-  const today = todayIst();
   const advances: Advance[] = advs.map((a) => ({
     id: String(a.id), amount: num(a.amount), givenOn: String(a.given_on), method: a.method === "bank" ? "bank" : "cash", note: str(a.note),
     by: by(a.created_by), createdAt: String(a.created_at),
     cancelledAt: str(a.cancelled_at), cancelledBy: by(a.cancelled_by), cancelReason: str(a.cancel_reason),
-    canCancel: !a.cancelled_at && mayCancelAdvance({ createdBy: str(a.created_by), createdAt: String(a.created_at) }, viewer, today),
+    cancelUntil: a.cancelled_at ? null : cancelAdvanceUntil(String(a.created_at), isBoss),
   }));
 
   return {
@@ -352,10 +348,18 @@ export async function loadPerson(admin: Admin, id: string, viewer: { id: string;
   };
 }
 
-/** A wrong amount can be put right the same day by whoever typed it.
- *  After that it is the owner's to undo. */
-export function mayCancelAdvance(a: { createdBy: string | null; createdAt: string }, viewer: { id: string; isBoss: boolean }, today: string): boolean {
-  return viewer.isBoss || (a.createdBy === viewer.id && todayIst(new Date(a.createdAt).getTime()) === today);
+/** How long the office has to take back an advance it just typed. */
+const ADVANCE_FIX_MS = 5 * 60_000;
+
+/**
+ * Until when an advance may still be cancelled. By the owner and developer:
+ * always. By the office: for five minutes, enough to see a wrong figure,
+ * too short to undo what was really paid.
+ */
+export function cancelAdvanceUntil(createdAt: string, isBoss: boolean): "always" | string | null {
+  if (isBoss) return "always";
+  const until = new Date(createdAt).getTime() + ADVANCE_FIX_MS;
+  return Date.now() < until ? new Date(until).toISOString() : null;
 }
 
 /** The timeline, newest first, in the words the office uses. */

@@ -3,7 +3,7 @@
 
 export type SalaryEmployee = {
   id: string;
-  /** Mig 258. Given once, never reused: it is printed on their ID card. */
+  /** Six digits, in no order (mig 259). Never reused: it is printed on their ID card. */
   code: string;
   name: string; organization: string | null; designation: string | null; fatherName: string | null; phone: string | null; aadhaar: string | null;
   bankName: string | null; accountNumber: string | null; ifsc: string | null; beneficiaryName: string | null;
@@ -47,16 +47,18 @@ export type SalaryPaymentRow = {
 export type SalaryBatch = {
   id: string; label: string; status: "draft" | "paid";
   hdfcGeneratedAt: string | null; paidAt: string | null; createdAt: string;
-  /** Mig 198 — owner approval. null = pending (HDFC CSV blocked until approved). */
+  /** Mig 259: when the accountant sent it to the owner. Null while it is being filled. */
+  sentAt: string | null;
+  /** Mig 198: the bank file is blocked until the owner approves. */
   approvedAt: string | null;
+  /** Set when the owner returned it to be corrected, until it is sent again. */
+  sentBackAt: string | null; sentBackNote: string | null;
 };
 
 /** One batch awaiting owner approval — for the Batch-approval panel. */
 export type PendingBatch = {
-  id: string; label: string; month: string; createdAt: string;
+  id: string; label: string; month: string; sentAt: string;
   employees: number; net: number;
-  /** Daily-pay people whose days are not entered yet: their pay is still 0 in `net`. */
-  noDays: number;
 };
 
 /** What saveDaysAction answers with, per person. */
@@ -68,8 +70,8 @@ export type Advance = {
   id: string; amount: number; givenOn: string; method: "cash" | "bank"; note: string | null;
   by: string | null; createdAt: string;
   cancelledAt: string | null; cancelledBy: string | null; cancelReason: string | null;
-  /** The owner or developer, or whoever entered it, on the day they did. */
-  canCancel: boolean;
+  /** Until when this viewer may cancel it: "always", a time, or null for never. */
+  cancelUntil: "always" | string | null;
 };
 
 /** One month of one person's salary. */

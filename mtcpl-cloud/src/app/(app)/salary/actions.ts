@@ -26,7 +26,7 @@ import { requireAuth } from "@/lib/auth";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { advanceDue, advanceOpenTo, canUseSalary, computePf, computeEsi, computeTds, daysInSalaryMonth, earnedSalary, NO_ADVANCE, payFigures } from "@/lib/salary-permissions";
 import { logAudit } from "@/lib/audit";
-import { loadAdvanceStandings, mapEmployee, mayCancelAdvance, PHOTO_BUCKET } from "./_data";
+import { cancelAdvanceUntil, loadAdvanceStandings, mapEmployee, PHOTO_BUCKET } from "./_data";
 import { inr, todayIst } from "./salary-format";
 import type { SavedDays } from "./salary-types";
 
@@ -125,15 +125,46 @@ async function guard() {
   return { profile, admin: createAdminSupabaseClient() };
 }
 
-/** True when the row's batch is already inside an HDFC file (locked). Editing
- *  or removing such a row would make the records drift from the bank file the
- *  team is about to upload — blocked until the owner re-allows the sheet. */
-async function rowBatchLocked(admin: ReturnType<typeof createAdminSupabaseClient>, batchId: string | null): Promise<boolean> {
-  if (!batchId) return false;
-  const { data } = await admin.from("salary_batches").select("hdfc_generated_at, status").eq("id", batchId).maybeSingle();
-  const b = (data ?? null) as { hdfc_generated_at: string | null; status: string } | null;
-  return !!b && b.status === "draft" && !!b.hdfc_generated_at;
+/**
+ * Why nothing in this batch may be changed now, in words, or null.
+ *
+ * From the moment it is sent for approval the figures are the ones the
+ * owner is looking at, and after that the ones that go to the bank. That
+ * holds for the owner too: they send it back first, so a figure is never
+ * changed on a batch somebody believes is final.
+ */
+async function batchLock(admin: ReturnType<typeof createAdminSupabaseClient>, batchId: string | null): Promise<string | null> {
+  if (!batchId) return null;
+  const { data } = await admin.from("salary_batches").select("hdfc_generated_at, status, sent_at, approved_at").eq("id", batchId).maybeSingle();
+  const b = data as { hdfc_generated_at: string | null; status: string; sent_at: string | null; approved_at: string | null } | null;
+  if (!b || b.status !== "draft") return null;
+  if (b.hdfc_generated_at) return "The bank file is already downloaded, so nothing can be changed. The owner can take the batch back first";
+  if (b.approved_at) return "The owner has approved this batch, so nothing can be changed. The owner can send it back first";
+  if (b.sent_at) return "This batch is with the owner for approval, so nothing can be changed. The owner can send it back first";
+  return null;
 }
+
+/**
+ * The batch this person waits to be paid in, once it was sent for approval.
+ *
+ * The bank file reads the account number on the day it is downloaded, not
+ * from the batch. So a locked batch could still pay another account, and
+ * removing the person would take their row out of an approved total.
+ */
+async function sentBatchOf(admin: ReturnType<typeof createAdminSupabaseClient>, employeeId: string): Promise<{ label: string; filed: boolean } | null> {
+  const { data: rows, error } = await admin.from("salary_payments").select("batch_id").eq("employee_id", employeeId).eq("status", "draft").not("batch_id", "is", null);
+  const ids = ((rows ?? []) as Array<{ batch_id: string }>).map((r) => r.batch_id);
+  if (error) throw new Error(error.message);
+  if (ids.length === 0) return null;
+  const { data, error: bErr } = await admin.from("salary_batches").select("label, hdfc_generated_at").in("id", ids).not("sent_at", "is", null);
+  if (bErr) throw new Error(bErr.message);
+  const list = (data ?? []) as Array<{ label: string; hdfc_generated_at: string | null }>;
+  // One without a file yet comes first: that one can still go wrong.
+  const b = list.find((x) => !x.hdfc_generated_at) ?? list[0];
+  return b ? { label: b.label, filed: !!b.hdfc_generated_at } : null;
+}
+
+const isBoss = (p: { role: string }) => p.role === "owner" || p.role === "developer";
 
 // ── Employee master ─────────────────────────────────────────────────
 
@@ -208,6 +239,11 @@ export async function upsertSalaryEmployeeAction(formData: FormData): Promise<vo
   if (id) {
     // Snapshot before the write so the timeline can log what changed.
     const { data: before } = await admin.from("salary_employees").select("*").eq("id", id).maybeSingle();
+    const was = before as { account_number: string | null; ifsc: string | null } | null;
+    if (was && ((was.account_number ?? "") !== (row.account_number ?? "") || (was.ifsc ?? "") !== (row.ifsc ?? ""))) {
+      const sent = await sentBatchOf(admin, id);
+      if (sent && !sent.filed) go(`Not saved: ${name} is in ${sent.label}, which was sent for approval, so the bank account cannot be changed. The owner can send the batch back first`);
+    }
     const { error } = await admin.from("salary_employees").update({ ...row, updated_at: new Date().toISOString() } as never).eq("id", id);
     if (error) go(`Could not save: ${error.message}`);
     const changes = before ? diffEmployee(before as Record<string, unknown>, row) : [];
@@ -241,8 +277,8 @@ async function refigurePay(admin: ReturnType<typeof createAdminSupabaseClient>, 
     .eq("id", rowId).eq("employee_id", employeeId).maybeSingle();
   const r = data as unknown as (PayBasis & { batch_id: string | null; status: string; attendance_days: number | null; net: number }) | null;
   if (!r) return false;
-  // Paid, or already in a bank file: those amounts are what was sent.
-  if (r.status !== "draft" || (await rowBatchLocked(admin, r.batch_id))) return true;
+  // Paid, or sent for approval: those amounts are what the owner sees.
+  if (r.status !== "draft" || (await batchLock(admin, r.batch_id))) return true;
   const f = rowPay(r, r.attendance_days);
   const { data: done, error } = await admin.from("salary_payments")
     .update({ gross: f.gross, pf_amount: f.pfAmount, esi_amount: f.esiAmount, tds_amount: f.tdsAmount, net: f.net } as never)
@@ -282,7 +318,7 @@ export async function toggleSalaryEmployeeAction(formData: FormData): Promise<vo
 export async function deleteSalaryEmployeeAction(formData: FormData): Promise<void> {
   const { profile, admin } = await guard();
   const go = (t: string): never => goBack(formData, "employees", t);
-  if (!["owner", "developer"].includes(profile.role)) go("Only the owner can delete an employee");
+  if (!isBoss(profile)) go("Only the owner can delete an employee");
   const id = txt(formData, "id");
   if (!id) go("Missing employee");
   const [advances, { data: was }] = await Promise.all([
@@ -292,6 +328,8 @@ export async function deleteSalaryEmployeeAction(formData: FormData): Promise<vo
   // Deleting him would delete the record that he owes it.
   const due = advanceDue(advances.get(id) ?? NO_ADVANCE);
   if (due > 0) go(`Not deleted: an advance of ${inr(due)} is still to be cut. Use Deactivate, or cancel the advance first`);
+  const sent = await sentBatchOf(admin, id);
+  if (sent) go(`Not deleted: this person is in ${sent.label}, which was sent for approval. Send the batch back, or finish paying it first`);
   const { error } = await admin.from("salary_employees").delete().eq("id", id);
   if (error) go(`Could not delete: ${error.message}`);
   const photo = (was as { photo_path: string | null } | null)?.photo_path;
@@ -331,11 +369,11 @@ export async function cancelAdvanceAction(formData: FormData): Promise<void> {
   const id = txt(formData, "id");
   const reason = txt(formData, "reason").slice(0, 300);
   if (!reason) go("Not cancelled: write the reason");
-  const { data } = await admin.from("salary_advances").select("employee_id, amount, created_by, created_at").eq("id", id).is("cancelled_at", null).maybeSingle();
-  const a = data as { employee_id: string; amount: number; created_by: string | null; created_at: string } | null;
+  const { data } = await admin.from("salary_advances").select("employee_id, amount, created_at").eq("id", id).is("cancelled_at", null).maybeSingle();
+  const a = data as { employee_id: string; amount: number; created_at: string } | null;
   if (!a) return go("That advance is already cancelled");
-  if (!mayCancelAdvance({ createdBy: a.created_by, createdAt: a.created_at }, { id: profile.id, isBoss: ["owner", "developer"].includes(profile.role) }, todayIst())) {
-    go("Only the owner can cancel this advance now");
+  if (!cancelAdvanceUntil(a.created_at, isBoss(profile))) {
+    go("Not cancelled: more than 5 minutes have passed. Only the owner can cancel it now");
   }
   const st = (await loadAdvanceStandings(admin, a.employee_id)).get(a.employee_id) ?? NO_ADVANCE;
   if (st.given - Number(a.amount) < st.cut + st.planned) go("Not cancelled: part of it is already cut from their salary");
@@ -491,9 +529,8 @@ export async function updateSalaryPaymentAction(formData: FormData): Promise<voi
   if (rErr) go(`Could not load the row: ${rErr.message}`);
   if (!rowData) go("Row not found");
   const r0 = rowData as unknown as { month: string; batch_id: string | null; employee_id: string; advance: number; attendance_days: number | null; absent_days: number | null; salary_employees: Record<string, unknown> | null };
-  if (await rowBatchLocked(admin, r0.batch_id)) {
-    go("The bank file for this batch is already downloaded, so amounts are locked. The owner can allow the file again first.");
-  }
+  const lock = await batchLock(admin, r0.batch_id);
+  if (lock) go(`Not changed. ${lock}`);
 
   // Days worked for daily pay, days absent for a fixed salary. Only the box
   // that belongs to how the person is paid NOW is read.
@@ -556,7 +593,8 @@ export async function cutAdvanceAction(formData: FormData): Promise<void> {
     .eq("id", id).eq("status", "draft").maybeSingle();
   const r = data as unknown as (PayBasis & { batch_id: string | null; employee_id: string; attendance_days: number | null }) | null;
   if (!r) return go("Already paid or removed, so it can't be changed");
-  if (await rowBatchLocked(admin, r.batch_id)) go("The bank file for this batch is already downloaded, so amounts are locked. The owner can allow the file again first.");
+  const lock = await batchLock(admin, r.batch_id);
+  if (lock) go(`Not changed. ${lock}`);
   const f = rowPay({ ...r, advance: want }, r.attendance_days);
   const known = r.salary_employees?.salary_type !== "variable" || r.attendance_days != null;
   const wrong = await advanceProblem(admin, r.employee_id, Number(r.advance) || 0, want, known ? f.net : null);
@@ -586,7 +624,7 @@ export async function cutAdvanceAction(formData: FormData): Promise<void> {
 export async function saveDaysAction(
   batchId: string,
   entries: Array<{ id: string; days: number | null; absent: boolean }>,
-): Promise<{ ok: true; rows: SavedDays[] } | { ok: false; error: string }> {
+): Promise<{ ok: true; rows: SavedDays[] } | { ok: false; error: string; locked?: boolean }> {
   const { profile } = await requireAuth();
   if (!canUseSalary(profile)) return { ok: false, error: "Not allowed." };
   const want = new Map<string, { days: number | null; absent: boolean }>();
@@ -599,13 +637,13 @@ export async function saveDaysAction(
   if (!batchId || want.size === 0) return { ok: false, error: "Nothing to save." };
 
   const admin = createAdminSupabaseClient();
-  const [rowsRes, locked] = await Promise.all([
+  const [rowsRes, lock] = await Promise.all([
     admin.from("salary_payments")
       .select("id, month, attendance_days, absent_days, ot_amount, advance, other_deduction, addition, salary_employees(*)")
       .eq("batch_id", batchId).eq("status", "draft").in("id", [...want.keys()]),
-    rowBatchLocked(admin, batchId),
+    batchLock(admin, batchId),
   ]);
-  if (locked) return { ok: false, error: "The bank file is already downloaded, so days are locked." };
+  if (lock) return { ok: false, error: lock, locked: true };
   if (rowsRes.error) return { ok: false, error: rowsRes.error.message };
   const rows = (rowsRes.data ?? []) as unknown as Array<PayBasis & { id: string; attendance_days: number | null }>;
   if (rows.length < want.size) return { ok: false, error: "Someone was paid or removed meanwhile. Reload the page." };
@@ -637,12 +675,9 @@ export async function removeSalaryPaymentAction(formData: FormData): Promise<voi
   const go = (t: string): never => goBack(formData, "pay", t);
   const id = txt(formData, "id");
   if (!id) go("Missing row");
-  // A row inside a generated HDFC file can't be silently removed — the bank
-  // file would no longer match the records.
   const { data: r0 } = await admin.from("salary_payments").select("batch_id").eq("id", id).maybeSingle();
-  if (r0 && (await rowBatchLocked(admin, (r0 as { batch_id: string | null }).batch_id))) {
-    go("The bank file is already downloaded, so nobody can be removed. The owner can allow the file again first.");
-  }
+  const lock = await batchLock(admin, (r0 as { batch_id: string | null } | null)?.batch_id ?? null);
+  if (lock) go(`Not changed. ${lock}`);
   const { data, error } = await admin.from("salary_payments")
     .delete()
     .eq("id", id).eq("status", "draft")
@@ -667,26 +702,20 @@ export async function removeSalaryPaymentAction(formData: FormData): Promise<voi
 
 /** Drop an ENTIRE batch — delete all its draft rows AND the batch itself, so the
  *  whole thing goes at once (vs. removing employees one-by-one). Refuses if any
- *  row is already PAID, or the batch is IN an HDFC file (owner re-allows first). */
+ *  row is already PAID. Once it is sent for approval, only the owner may. */
 export async function dropSalaryBatchAction(formData: FormData): Promise<void> {
   const { profile, admin } = await guard();
-  const fromApprovals = txt(formData, "return_page") === "approvals";
-  const go = (t: string): never => {
-    if (fromApprovals) redirect(`/salary/approvals?toast=${encodeURIComponent(t)}`);
-    return goBack(formData, "pay", t);
-  };
+  const go = (t: string): never => goBack(formData, "pay", t);
   const batchId = txt(formData, "batch_id");
   if (!batchId) go("Missing batch");
-  const { data: batch } = await admin.from("salary_batches").select("id, label, month, status, hdfc_generated_at").eq("id", batchId).maybeSingle();
+  const { data: batch } = await admin.from("salary_batches").select("id, label, month, status, hdfc_generated_at, sent_at").eq("id", batchId).maybeSingle();
   if (!batch) go("This batch is already deleted");
-  const b = batch as { label: string; month: string; status: string; hdfc_generated_at: string | null };
+  const b = batch as { label: string; month: string; status: string; hdfc_generated_at: string | null; sent_at: string | null };
   if (b.status === "paid") go("This batch is already paid, so it can't be deleted");
-  if (b.hdfc_generated_at) {
-    if (!["owner", "developer"].includes(profile.role)) go("The bank file is already downloaded. Only the owner can cancel this batch now");
-    // Asked from a screen that did not know about the file: they were never
-    // asked whether it went to HDFC.
-    if (txt(formData, "filed_at") !== b.hdfc_generated_at) go(BATCH_MOVED);
-  }
+  if ((b.sent_at || b.hdfc_generated_at) && !isBoss(profile)) go("Only the owner can delete this batch now. It was sent for approval");
+  // Asked from a screen that did not know about the bank file: they were
+  // never asked whether it went to HDFC.
+  if ((b.hdfc_generated_at ?? "") !== txt(formData, "filed_at")) go(BATCH_MOVED);
   const { count: paidCount } = await admin.from("salary_payments").select("id", { count: "exact", head: true }).eq("batch_id", batchId).eq("status", "paid");
   if ((paidCount ?? 0) > 0) go("Some people in this batch are already paid, so it can't be deleted");
   const { data: gone, error: delRows } = await admin.from("salary_payments").delete().eq("batch_id", batchId).eq("status", "draft").select("employee_id, attendance_days, net");
@@ -699,28 +728,95 @@ export async function dropSalaryBatchAction(formData: FormData): Promise<void> {
   go("Batch deleted");
 }
 
-/** Owner (or developer) approves a salary batch (mig 198) → unlocks its HDFC CSV.
- *  Every batch is created PENDING (approved_at null); the CSV stays blocked and
- *  the card shows a "waiting for owner approval" banner until this runs. Callable
- *  from the Pay page or the Batch-approval panel (return_page=approvals). */
-export async function approveSalaryBatchAction(formData: FormData): Promise<void> {
+/**
+ * The accountant says the batch is ready (mig 259). From here it is locked.
+ *
+ * Locked FIRST and checked after: checked first, a number saved from
+ * another tab in between would reach the owner without being looked at.
+ * If something is missing the lock is taken off again.
+ *
+ * `total` is what the confirm box showed. If the batch no longer comes to
+ * that, somebody changed it meanwhile and this person has not seen it.
+ */
+export async function sendSalaryBatchAction(formData: FormData): Promise<void> {
   const { profile, admin } = await guard();
-  const fromApprovals = txt(formData, "return_page") === "approvals";
-  const go = (t: string): never => {
-    if (fromApprovals) redirect(`/salary/approvals?toast=${encodeURIComponent(t)}`);
-    return goBack(formData, "pay", t);
-  };
-  if (!["owner", "developer"].includes(profile.role)) go("Only an owner can approve a batch");
+  const go = (t: string): never => goBack(formData, "pay", t);
   const batchId = txt(formData, "batch_id");
   if (!batchId) go("Missing batch");
+  const sentAt = new Date().toISOString();
+  const { data, error } = await admin.from("salary_batches")
+    .update({ sent_at: sentAt, sent_by: profile.id } as never)
+    .eq("id", batchId).eq("status", "draft").is("sent_at", null).select("id");
+  if (error) go(`Could not send: ${error.message}`);
+  if ((data ?? []).length === 0) go(BATCH_MOVED);
+
+  const { data: rows, error: rErr } = await admin.from("salary_payments")
+    .select("net, attendance_days, salary_employees(name, salary_type, account_number, ifsc)").eq("batch_id", batchId).eq("status", "draft");
+  type Emp = { name: string; salary_type: string | null; account_number: string | null; ifsc: string | null };
+  const list = (rows ?? []) as unknown as Array<{ net: number; attendance_days: number | null; salary_employees: Emp | null }>;
+  const total = Math.round(list.reduce((x, r) => x + Number(r.net), 0) * 100) / 100;
+  const names = (of: typeof list) => of.slice(0, 5).map((r) => r.salary_employees?.name ?? "").join(", ") + (of.length > 5 ? ` and ${of.length - 5} more` : "");
+  const noDays = list.filter((r) => r.salary_employees?.salary_type === "variable" && r.attendance_days == null);
+  const noBank = list.filter((r) => !r.salary_employees?.account_number?.trim() || !r.salary_employees?.ifsc?.trim());
+  const noPay = list.filter((r) => !(Number(r.net) > 0));
+  const wrong = rErr ? rErr.message
+    : list.length === 0 ? "nobody is in this batch"
+    : noDays.length ? `enter the days of ${names(noDays)}`
+    : noBank.length ? `the bank account or IFSC is missing for ${names(noBank)}`
+    : noPay.length ? `there is nothing to pay ${names(noPay)}`
+    : total !== num(formData, "total") ? "an amount changed meanwhile. Check it and send again" : "";
+  if (wrong) {
+    await admin.from("salary_batches").update({ sent_at: null, sent_by: null } as never).eq("id", batchId).eq("sent_at", sentAt).is("approved_at", null);
+    go(`Not sent: ${wrong}`);
+  }
+  await admin.from("salary_batches").update({ sent_back_at: null, sent_back_note: null } as never).eq("id", batchId);
+  void logAudit(profile.id, "salary_batch_sent", "salary_batch", batchId, { rows: list.length, total });
+  revalidatePath("/salary");
+  go("Sent to the owner for approval");
+}
+
+/** Back to a batch, or to the owner's list of batches waiting for approval. */
+function goBackOrApprovals(fd: FormData, toast: string): never {
+  if (txt(fd, "return_page") === "approvals") redirect(`/salary/approvals?toast=${encodeURIComponent(toast)}`);
+  return goBack(fd, "pay", toast);
+}
+
+/** Owner (or developer) approves a batch that was sent (mig 198) → its bank
+ *  file can be downloaded. */
+export async function approveSalaryBatchAction(formData: FormData): Promise<void> {
+  const { profile, admin } = await guard();
+  const go = (t: string): never => goBackOrApprovals(formData, t);
+  if (!isBoss(profile)) go("Only an owner can approve a batch");
+  const batchId = txt(formData, "batch_id");
+  if (!batchId) go("Missing batch");
+  // sent_at from the screen: sent back, corrected and sent again is a
+  // different batch from the one that was looked at.
   const { data, error } = await admin.from("salary_batches")
     .update({ approved_at: new Date().toISOString(), approved_by: profile.id } as never)
-    .eq("id", batchId).is("approved_at", null).select("id");
+    .eq("id", batchId).is("approved_at", null).eq("sent_at", txt(formData, "sent_at")).select("id");
   if (error) go(`Could not approve: ${error.message}`);
-  if ((data ?? []).length === 0) go("Already approved");
+  if ((data ?? []).length === 0) go(BATCH_MOVED);
   void logAudit(profile.id, "salary_batch_approved", "salary_batch", batchId, {});
   revalidatePath("/salary");
   go("Approved. The bank file can be downloaded now");
+}
+
+/** Owner (or developer) opens a sent or approved batch again to be corrected. */
+export async function sendBackSalaryBatchAction(formData: FormData): Promise<void> {
+  const { profile, admin } = await guard();
+  const go = (t: string): never => goBackOrApprovals(formData, t);
+  if (!isBoss(profile)) go("Only an owner can send a batch back");
+  const batchId = txt(formData, "batch_id");
+  if (!batchId) go("Missing batch");
+  const note = txt(formData, "note").slice(0, 300);
+  const { data, error } = await admin.from("salary_batches")
+    .update({ sent_at: null, sent_by: null, approved_at: null, approved_by: null, sent_back_at: new Date().toISOString(), sent_back_note: note || null } as never)
+    .eq("id", batchId).eq("status", "draft").is("hdfc_generated_at", null).not("sent_at", "is", null).select("id");
+  if (error) go(`Could not send it back: ${error.message}`);
+  if ((data ?? []).length === 0) go(BATCH_MOVED);
+  void logAudit(profile.id, "salary_batch_sent_back", "salary_batch", batchId, { note });
+  revalidatePath("/salary");
+  go("Sent back. It can be changed now");
 }
 
 /** Mark ONE batch's draft rows paid (after paying via its bank sheet). */
@@ -733,7 +829,9 @@ export async function markSalaryBatchPaidAction(formData: FormData): Promise<voi
   // at this step. That old screen must not mark it paid.
   const { data: is } = await admin.from("salary_batches").select("hdfc_generated_at").eq("id", batchId).maybeSingle();
   if (!is) go("This batch was deleted. Nothing was marked as paid");
-  if (((is as { hdfc_generated_at: string | null }).hdfc_generated_at ?? "") !== txt(formData, "filed_at")) go(BATCH_MOVED);
+  const filedAt = (is as { hdfc_generated_at: string | null }).hdfc_generated_at;
+  if (!filedAt) go("Not marked as paid: download the bank file first");
+  if (filedAt !== txt(formData, "filed_at")) go(BATCH_MOVED);
   // Marked paid, a cut bigger than the pay would wipe out advance nobody gave back.
   const { count: below } = await admin.from("salary_payments").select("id", { count: "exact", head: true }).eq("batch_id", batchId).eq("status", "draft").lt("net", 0);
   if ((below ?? 0) > 0) go("Not marked as paid: someone's cuts are more than their pay. Fix it first");
@@ -788,7 +886,7 @@ export async function groupUnbatchedIntoBatchAction(formData: FormData): Promise
 export async function unlockBatchHdfcAction(formData: FormData): Promise<void> {
   const { profile, admin } = await guard();
   const go = (t: string): never => goBack(formData, "pay", t);
-  if (!["owner", "developer"].includes(profile.role)) go("Only the owner can allow the bank file again");
+  if (!isBoss(profile)) go("Only the owner can allow the bank file again");
   const batchId = txt(formData, "batch_id");
   if (!batchId) go("Missing batch");
   const { error } = await admin.from("salary_batches")
@@ -807,12 +905,12 @@ export async function unlockBatchHdfcAction(formData: FormData): Promise<void> {
 export async function reopenSalaryBatchAction(formData: FormData): Promise<void> {
   const { profile, admin } = await guard();
   const go = (t: string): never => goBack(formData, "pay", t);
-  if (!["owner", "developer"].includes(profile.role)) go("Only the owner can cancel a bank file");
+  if (!isBoss(profile)) go("Only the owner can cancel a bank file");
   const batchId = txt(formData, "batch_id");
   const filedAt = txt(formData, "filed_at");
   if (!batchId || !filedAt) go("Missing batch");
   const { data, error } = await admin.from("salary_batches")
-    .update({ hdfc_generated_at: null, hdfc_generated_by: null, approved_at: null, approved_by: null } as never)
+    .update({ hdfc_generated_at: null, hdfc_generated_by: null, approved_at: null, approved_by: null, sent_at: null, sent_by: null, sent_back_at: new Date().toISOString(), sent_back_note: null } as never)
     .eq("id", batchId).eq("status", "draft").eq("hdfc_generated_at", filedAt)
     .select("id");
   if (error) go(`Could not take it back: ${error.message}`);
@@ -826,7 +924,7 @@ export async function reopenSalaryBatchAction(formData: FormData): Promise<void>
 export async function unmarkSalaryPaymentPaidAction(formData: FormData): Promise<void> {
   const { profile, admin } = await guard();
   const go = (t: string): never => goBack(formData, "pay", t);
-  if (!["owner", "developer"].includes(profile.role)) go("Only the owner can change a paid salary");
+  if (!isBoss(profile)) go("Only the owner can change a paid salary");
   const id = txt(formData, "id");
   if (!id) go("Missing row");
   const { data, error } = await admin.from("salary_payments")

@@ -11,15 +11,14 @@
  * ESI of this person, with totals.
  */
 
-import { useState, useTransition } from "react";
-import { useRouter } from "next/navigation";
+import { useEffect, useState, useTransition } from "react";
 import { FinanceLoadingOverlay } from "@/components/finance-loading-overlay";
 import { deleteSalaryEmployeeAction, cancelAdvanceAction, giveAdvanceAction, toggleSalaryEmployeeAction, upsertSalaryEmployeeAction } from "./actions";
 import { EmployeeSheet } from "./employee-sheet";
 import { IdCard, PhotoButton, type Qr } from "./id-card";
 import { btnGhost, btnPrimary } from "./salary-client";
 import { dayLong, daysText, inr, monthLabel, stamp, todayIst } from "./salary-format";
-import { Confirm, Refusal, RowMenu, SalaryStyles, Veil, Who } from "./_ui/salary-parts";
+import { Confirm, Refusal, RowMenu, SalaryStyles, Veil, Who, useWayBack } from "./_ui/salary-parts";
 import type { Advance, Person, PersonEvent, PersonMonth } from "./salary-types";
 
 export function PersonView({ person, qr, organizations, designations, isBoss, from, toast }: {
@@ -27,13 +26,13 @@ export function PersonView({ person, qr, organizations, designations, isBoss, fr
   from: { month: string; batch: string } | null; toast?: string;
 }) {
   const { employee: e, months, advances, events } = person;
-  const router = useRouter();
   const [busy, startBusy] = useTransition();
   const [busyLabel, setBusyLabel] = useState("");
   const [box, setBox] = useState<"edit" | "advance" | "delete" | null>(null);
   const [wrong, setWrong] = useState<Advance | null>(null);
   const [reason, setReason] = useState("");
   const [allEvents, setAllEvents] = useState(false);
+  const [line, setLine] = useState<"all" | "advance">("all");
 
   const act = (label: string, action: (fd: FormData) => Promise<void>, fields: Record<string, string> | FormData) => {
     const fd = fields instanceof FormData ? fields : new FormData();
@@ -48,7 +47,14 @@ export function PersonView({ person, qr, organizations, designations, isBoss, fr
     ? { href: `/salary/pay?month=${from.month}&batch=${from.batch}`, text: `Pay salary, ${monthLabel(from.month)}` }
     : { href: `/salary${e.organization ? `?unit=${encodeURIComponent(e.organization)}` : ""}`, text: e.organization ?? "Employees" };
 
+  const goBack = useWayBack(e.id, back.href);
+
   const book = advanceBook(advances, months);
+  const onAdvances = line === "advance" && book.lines.length > 0;
+  /** Undo for one advance, for as long as this person may. It never offers
+   *  what the server would refuse: once cut from a salary it stays. */
+  const undo = (a: Advance | undefined) => a?.cancelUntil && a.amount <= book.free
+    ? <UndoAdvance until={a.cancelUntil} onPress={() => { setReason(""); setWrong(a); }} /> : null;
   const paid = months.filter((m) => m.status === "paid");
   const sum = (of: (m: PersonMonth) => number) => paid.reduce((a, m) => a + of(m), 0);
   const daily = e.salaryType === "variable";
@@ -60,13 +66,13 @@ export function PersonView({ person, qr, organizations, designations, isBoss, fr
       <PersonStyles />
       <FinanceLoadingOverlay show={busy} label={busyLabel} />
 
-      <button type="button" className="sl-back" onClick={() => router.push(back.href)}>← {back.text}</button>
+      <button type="button" className="sl-back" onClick={goBack}>← {back.text}</button>
 
       <header className="sp-head">
         <PhotoButton id={e.id} name={e.name} url={person.photoUrl} />
         <div className="sp-id">
           <h1>{e.name}{!e.isActive && <i className="sl-tag">Inactive</i>}</h1>
-          <p>{[e.designation, e.organization, e.code].filter(Boolean).join("  ·  ")}</p>
+          <p>{[e.designation, e.organization, `ID ${e.code}`].filter(Boolean).join("  ·  ")}</p>
           {e.fatherName && <p>Father / husband: <b>{e.fatherName}</b></p>}
         </div>
         <div className="sp-acts">
@@ -87,23 +93,12 @@ export function PersonView({ person, qr, organizations, designations, isBoss, fr
       <div className="sl-wrap">
         <div className="sp-grid">
           <div className="sp-col">
-            {book.lines.length > 0 && (
+            {book.due > 0 && (
               <section className="sp-box">
                 <h2>Advance</h2>
-                <p className="sp-due"><b className={book.due > 0 ? "sl-wait" : "sl-ok"}>{book.due > 0 ? `${inr(book.due)} still to be cut` : "Nothing left to cut"}</b>
+                <p className="sp-due"><b className="sl-wait">{inr(book.due)} still to be cut</b>
                   {inr(book.given)} given in all, {inr(book.cut)} cut from salary so far.</p>
                 {book.planned.map((m) => <p key={m.id} className="sp-soon">{inr(m.advance)} will be cut when {monthLabel(m.month)} salary is paid.</p>)}
-                <ol className="sp-line">
-                  {book.lines.map((l) => (
-                    <li key={l.id} className={l.tone}>
-                      <div><b className={l.gone ? "gone" : undefined}>{l.title}</b><em>{l.gone ? "" : `Balance ${inr(l.balance)}`}</em></div>
-                      {l.lines.map((x) => <span key={x}>{x}</span>)}
-                      <small>{[stamp(l.at), l.by].filter(Boolean).join(" · ")}
-                        {l.advance?.canCancel && l.advance.amount <= book.free && <button type="button" onClick={() => { setReason(""); setWrong(l.advance!); }}>Entered by mistake?</button>}
-                      </small>
-                    </li>
-                  ))}
-                </ol>
               </section>
             )}
 
@@ -164,9 +159,36 @@ export function PersonView({ person, qr, organizations, designations, isBoss, fr
           </div>
 
           <section className="sp-box">
-            <h2>Timeline</h2>
-            <ol className="sp-line">{shown.map((x) => <EventLine key={x.id} x={x} />)}</ol>
-            {events.length > shown.length && <button type="button" className="sl-back" style={{ margin: "10px 0 0" }} onClick={() => setAllEvents(true)}>Show {events.length - shown.length} older</button>}
+            {book.lines.length === 0 ? <h2>Timeline</h2> : (
+              <div className="sp-switch" role="tablist" aria-label="Timeline">
+                <button type="button" role="tab" aria-selected={!onAdvances} onClick={() => setLine("all")}>Timeline</button>
+                <button type="button" role="tab" aria-selected={onAdvances} onClick={() => setLine("advance")}>Advance</button>
+              </div>
+            )}
+            {onAdvances ? (
+              <ol className="sp-line">
+                {book.lines.map((l) => (
+                  <li key={l.id} className={l.tone}>
+                    <div><b className={l.gone ? "gone" : undefined}>{l.title}</b><em>{l.gone ? "" : `Balance ${inr(l.balance)}`}</em></div>
+                    {l.lines.map((x) => <span key={x}>{x}</span>)}
+                    <small>{[stamp(l.at), l.by].filter(Boolean).join(" · ")}{undo(l.advance)}</small>
+                  </li>
+                ))}
+              </ol>
+            ) : (
+              <>
+                <ol className="sp-line">
+                  {shown.map((x) => (
+                    <li key={x.id} className={x.tone}>
+                      <b>{x.title}</b>
+                      {x.lines.map((l) => <span key={l}>{l}</span>)}
+                      <small>{[stamp(x.at), x.by].filter(Boolean).join(" · ")}{undo(advances.find((a) => x.id === `adv-${a.id}`))}</small>
+                    </li>
+                  ))}
+                </ol>
+                {events.length > shown.length && <button type="button" className="sl-back" style={{ margin: "10px 0 0" }} onClick={() => setAllEvents(true)}>Show {events.length - shown.length} older</button>}
+              </>
+            )}
           </section>
         </div>
       </div>
@@ -281,16 +303,20 @@ function GiveAdvance({ person, due, onSave, onClose }: { person: Person; due: nu
   );
 }
 
-/* ── The timeline ──────────────────────────────────────────────────── */
-
-function EventLine({ x }: { x: PersonEvent }) {
-  return (
-    <li className={x.tone}>
-      <b>{x.title}</b>
-      {x.lines.map((l) => <span key={l}>{l}</span>)}
-      <small>{[stamp(x.at), x.by].filter(Boolean).join(" · ")}</small>
-    </li>
-  );
+/** Goes away by itself when the time is up, on a page left open too. */
+function UndoAdvance({ until, onPress }: { until: string; onPress: () => void }) {
+  const left = () => (until === "always" ? Infinity : new Date(until).getTime() - Date.now());
+  const [ms, setMs] = useState<number | null>(null);
+  useEffect(() => {
+    setMs(left());
+    if (until === "always") return;
+    const t = setInterval(() => setMs(left()), 5000);
+    return () => clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [until]);
+  if (ms == null || ms <= 0) return null;
+  const min = Math.ceil(ms / 60_000);
+  return <button type="button" onClick={onPress}>Entered by mistake?{until !== "always" && ` ${min} ${min === 1 ? "minute" : "minutes"} left`}</button>;
 }
 
 function PersonStyles() {
@@ -309,9 +335,11 @@ function PersonStyles() {
 .sp-box h2 { margin: 0 0 13px; font-size: 15px; font-weight: 800; }
 .sp-none { margin: 0; font-size: 13px; color: var(--muted); }
 .sp-due { margin: 0 0 4px; font-size: 13px; color: var(--muted); }
-.sp-due b { display: block; margin-bottom: 1px; font-size: 21px; font-weight: 800; letter-spacing: -.01em; }
+.sp-due b { display: block; margin-bottom: 2px; font-size: 25px; font-weight: 800; letter-spacing: -.015em; }
 .sp-soon { margin: 8px 0 0; padding: 8px 12px; border-radius: 8px; background: var(--gold-subtle); font-size: 13px; font-weight: 600; }
-.sp-due ~ .sp-line { margin-top: 16px; }
+.sp-switch { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; margin: 0 0 17px; padding: 3px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); }
+.sp-switch button { padding: 8px 6px; border: none; border-radius: 7px; background: none; cursor: pointer; font: inherit; font-size: 13.5px; font-weight: 700; color: var(--muted); }
+.sp-switch button[aria-selected="true"] { background: var(--surface); color: var(--text); box-shadow: var(--shadow); }
 
 .sp-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 0 28px; margin: 0; }
 .sp-facts > div { display: grid; grid-template-columns: 122px minmax(0, 1fr); gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--border-light); font-size: 13px; }

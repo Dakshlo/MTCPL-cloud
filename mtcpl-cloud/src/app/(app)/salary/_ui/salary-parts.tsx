@@ -8,7 +8,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { isRefusal } from "@/lib/toast-tone";
 import { useStillBackground } from "@/lib/use-still-background";
 import { btnGhost, btnPrimary } from "../salary-client";
@@ -45,9 +45,10 @@ export function hold() {
   });
   held = { at: Date.now(), y: window.scrollY, id: row?.dataset.row ?? null, top: row?.getBoundingClientRect().top ?? 0 };
 }
-/** What this screen showed when the save began. Nothing on an ordinary visit. */
+/** What this screen showed when the save began, or when a person was opened
+ *  from it. Nothing on an ordinary visit. */
 export function keptView<T>(key: string): T | undefined {
-  return held && Date.now() - held.at < 30_000 && seen?.key === key ? (seen.view as T) : undefined;
+  return ((held && Date.now() - held.at < 30_000) || trail?.returning) && seen?.key === key ? (seen.view as T) : undefined;
 }
 export function useNoteView(key: string, view: unknown) {
   useEffect(() => { seen = { key, view }; });
@@ -65,6 +66,51 @@ export function useStay(busy: boolean, toast: string | undefined) {
       window.scrollTo({ top: row ? window.scrollY + row.getBoundingClientRect().top - was.top : was.y, behavior: "instant" });
     });
   }, [busy, toast]);
+}
+
+/**
+ * From a list to one person and back.
+ *
+ * The browser still has the list ready when Back is pressed, and shows it
+ * at once. Our own arrow asked the server for the whole list again, every
+ * time: a third of a second on this machine, longer on shed wifi. So the
+ * arrow goes back in the history when the list is what is behind it, and
+ * the list then checks quietly for anything newer.
+ *
+ * Kept out here because neither page survives the step. Browser only.
+ */
+let trail: { person: string; name: string; ready: boolean; returning: boolean } | null = null;
+
+/** As somebody is opened. `ready` is false when the list itself is behind
+ *  the database (days just typed), so going back must load it. */
+export function leaveFor(person: string, name: string, ready = true) {
+  trail = { person, name, ready, returning: false };
+}
+/** Whose page is on its way, to put the name up before it arrives. */
+export const openingName = () => trail?.name ?? null;
+
+export function useWayBack(person: string, href: string): () => void {
+  const router = useRouter();
+  useEffect(() => {
+    // The browser's own Back button.
+    const mark = () => { if (trail?.person === person) trail.returning = true; };
+    window.addEventListener("popstate", mark);
+    return () => window.removeEventListener("popstate", mark);
+  }, [person]);
+  return () => {
+    const t = trail?.person === person ? trail : null;
+    if (t) t.returning = true;
+    if (t?.ready) router.back(); else router.push(href);
+  };
+}
+/** On the lists: shown from memory, then brought up to date. */
+export function useFreshOnReturn() {
+  const router = useRouter();
+  useEffect(() => {
+    if (!trail?.returning) return;
+    trail = null;
+    router.refresh();
+  }, [router]);
 }
 
 /** Whose box this is. A band that does not scroll away, and the father's
@@ -120,6 +166,17 @@ export function Confirm({ title, children, yes, no = "Cancel", danger, off, onYe
         </footer>
       </div>
     </Veil>
+  );
+}
+
+/** The owner opens a batch again, and says what to correct. */
+export function SendBack({ label, onYes, onClose }: { label: string; onYes: (note: string) => void; onClose: () => void }) {
+  const [note, setNote] = useState("");
+  return (
+    <Confirm title={`Send ${label} back?`} yes="Send back" onYes={() => onYes(note.trim())} onClose={onClose}>
+      <p>The accountant can change it again, and then sends it to you once more. Nothing that was entered is lost.</p>
+      <div className="sl-form"><label className="wide">What should be corrected?<input autoFocus maxLength={300} value={note} onChange={(e) => setNote(e.target.value)} /></label></div>
+    </Confirm>
   );
 }
 
@@ -288,12 +345,12 @@ button.sl-row:hover .sl-row-go { color: var(--gold-dark); }
 /* Fixed widths: with automatic ones every column shifted sideways each
    time another designation was picked. */
 .sl-table table { width: 100%; min-width: 700px; border-collapse: collapse; table-layout: fixed; }
-.sl-people th:nth-child(1) { width: 22%; }
-.sl-people th:nth-child(2) { width: 17%; }
-.sl-people th:nth-child(3) { width: 12.5%; }
-.sl-people th:nth-child(4) { width: 21%; }
-.sl-people th:nth-child(5) { width: 11.5%; }
-.sl-people th:nth-child(6) { width: 16%; }
+.sl-people th:nth-child(1) { width: 25%; }
+.sl-people th:nth-child(2) { width: 19%; }
+.sl-people th:nth-child(3) { width: 14%; }
+.sl-people th:nth-child(4) { width: 23%; }
+.sl-people th:nth-child(5) { width: 12%; }
+.sl-people th:nth-child(6) { width: 7%; }
 .sl-table th {
   padding: 11px 14px; text-align: left; white-space: nowrap; background: var(--bg);
   font-size: 11.5px; font-weight: 700; color: var(--muted); border-bottom: 1px solid var(--border);
@@ -354,18 +411,39 @@ button.sl-row:hover .sl-row-go { color: var(--gold-dark); }
 .sl-busy { opacity: .55; pointer-events: none; }
 .sl-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 24px; }
 
-.sl-steps { display: flex; gap: 6px; margin: 0 0 14px; padding: 0; list-style: none; }
-.sl-steps li { flex: 1; padding-top: 8px; border-top: 3px solid var(--border); font-size: 12.5px; font-weight: 600; color: var(--muted); }
-.sl-steps li.done { border-color: var(--gold); color: var(--text); }
-.sl-steps li.now { border-color: var(--gold-dark); color: var(--gold-dark); font-weight: 800; }
-
-.sl-next {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 10px 18px; margin-bottom: 16px; padding: 14px 18px;
-  border: 1px solid var(--gold-border); border-radius: 12px; background: var(--gold-subtle);
+/* Where the batch is, and under it the one thing to do: one box. */
+.sl-flow { margin: 0 0 16px; border: 1px solid var(--gold-border); border-radius: 14px; background: var(--surface); overflow: hidden; }
+.sl-steps { display: flex; margin: 0; padding: 16px 20px 15px; list-style: none; }
+.sl-steps li { position: relative; flex: 1 1 0; min-width: 0; padding-right: 14px; font-size: 13.5px; font-weight: 700; color: var(--muted); }
+.sl-steps li:not(:last-child)::before { content: ""; position: absolute; left: 38px; right: 8px; top: 14px; height: 3px; border-radius: 2px; background: var(--border); }
+.sl-steps li.done:not(:last-child)::before { background: #15803d; }
+.sl-steps i {
+  display: grid; place-items: center; width: 31px; height: 31px; margin-bottom: 8px; border: 2px solid var(--border); border-radius: 50%;
+  background: var(--surface); font-style: normal; font-size: 14px; font-weight: 800;
 }
+.sl-steps small { display: block; margin-top: 1px; font-size: 12px; font-weight: 500; color: var(--muted); }
+.sl-steps li.done { color: var(--text); }
+.sl-steps li.done i { border-color: #15803d; background: #15803d; color: #fff; }
+.sl-steps li.now { color: var(--text); font-weight: 800; }
+.sl-steps li.now i { border-color: var(--gold-dark); background: var(--gold-dark); color: #fff; box-shadow: 0 0 0 4px var(--gold-subtle); }
+.sl-steps li.now small { font-weight: 700; color: var(--gold-dark); }
+
+.sl-next { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px; padding: 15px 20px; border-top: 1px solid var(--gold-border); background: var(--gold-subtle); }
 .sl-next > div { flex: 1 1 320px; font-size: 13px; line-height: 1.5; color: var(--text); }
-.sl-next strong { display: block; font-size: 15px; font-weight: 800; }
+.sl-next > span { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.sl-next strong { display: block; font-size: 15.5px; font-weight: 800; }
 .sl-next.quiet { border-color: var(--border); background: var(--bg); }
+/* With the owner. Solid, because nothing below it can be changed. */
+.sl-next.held { padding: 19px 20px 20px; border-top: none; background: var(--gold-dark); }
+.sl-next.held > div { font-size: 13.5px; color: #fff; }
+.sl-next.held strong { font-size: 20px; letter-spacing: -.01em; }
+.sl-back-note { margin: 0 0 14px; padding: 12px 16px; border: 1.5px solid #dc2626; border-radius: 10px; background: rgba(220,38,38,.07); font-size: 14px; }
+.sl-back-note b { display: block; font-weight: 800; }
+/* The figures once more, before they are sent or approved. */
+.sl-dialog .sl-total { margin: 0 0 2px; color: var(--text); font-size: 34px; font-weight: 800; letter-spacing: -.02em; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.sl-look { margin: 14px 0 0; padding: 11px 14px; border: 1px solid var(--gold-border); border-radius: 10px; background: var(--gold-subtle); font-size: 13px; line-height: 1.5; }
+.sl-look b { display: block; font-weight: 800; }
+.sl-look ul { margin: 2px 0 0; padding-left: 17px; }
 .sl-fix { margin: 6px 0 0; padding: 0; list-style: none; }
 .sl-fix li { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) 104px; align-items: center; gap: 4px 16px; padding: 7px 0; border-top: 1px solid var(--gold-border); }
 .sl-fix li:first-child { border-top: none; }
@@ -488,6 +566,10 @@ button.sl-row:hover .sl-row-go { color: var(--gold-dark); }
 .sl-sum { margin: 16px 0 0; padding: 12px 15px; border-radius: 10px; background: var(--bg); font-size: 13px; }
 .sl-sum div { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; font-variant-numeric: tabular-nums; }
 .sl-sum div:last-child { margin-top: 6px; padding-top: 9px; border-top: 1px solid var(--border); font-size: 15px; font-weight: 800; }
+@media (max-width: 760px) {
+  .sl-steps { padding: 13px 14px 12px; }
+  .sl-steps li { padding-right: 8px; font-size: 12.5px; }
+}
 @container (max-width: 860px) {
   .sl-row { flex-wrap: wrap; }
   .sl-row-n, .sl-row-amt, .sl-row-state { flex: 0 0 auto; text-align: left; }

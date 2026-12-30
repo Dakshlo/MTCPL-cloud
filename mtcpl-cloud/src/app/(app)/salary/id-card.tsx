@@ -155,7 +155,7 @@ function drawFront(canvas: HTMLCanvasElement, e: SalaryEmployee, art: Art) {
   c.fillRect(0, 762, W, H - 762);
   c.fillStyle = PALE;
   c.font = font(800, 46);
-  c.fillText(e.code, W / 2, 827);
+  c.fillText(`ID ${e.code}`, W / 2, 827);
 }
 
 function drawBack(canvas: HTMLCanvasElement, e: SalaryEmployee, qr: Qr) {
@@ -190,7 +190,7 @@ function drawBack(canvas: HTMLCanvasElement, e: SalaryEmployee, qr: Qr) {
 
   const sx = 290, sw = W - 38 - sx;
   c.textAlign = "center";
-  c.fillStyle = INK; c.font = font(800, 34); c.fillText(e.code, sx + sw / 2, qy + 40);
+  c.fillStyle = INK; c.font = font(800, 34); c.fillText(`ID ${e.code}`, sx + sw / 2, qy + 40);
   c.fillStyle = SOFT; c.fillRect(sx, qy + q - 34, sw, 2);
   c.font = font(500, 21); c.fillText("Authorised signature", sx + sw / 2, qy + q - 8);
 
@@ -293,12 +293,12 @@ export function IdCard({ employee: e, photoUrl, qr, onDetails }: { employee: Sal
       <h2>ID card</h2>
       <div className="ic">
         <div className="ic-cards">
-          <canvas ref={front} role="img" aria-label={`Front of the ID card of ${e.name}, ${e.code}`} />
+          <canvas ref={front} role="img" aria-label={`Front of the ID card of ${e.name}, number ${e.code}`} />
           <canvas ref={back} role="img" aria-label="Back of the ID card, with the QR code" />
         </div>
         <div className="ic-side">
-          <b>{e.code}</b>
-          <p>This code and the QR belong to {e.name} only. They never change, so the card stays right.</p>
+          <b>ID {e.code}</b>
+          <p>This number and the QR belong to {e.name} only. They never change, so the card stays right.</p>
           {lacks.length > 0 && <p>Not on the card yet: {lacks.join(", ")}. {lacks.some((l) => l !== "photo") && <button type="button" className="sl-retry" style={{ fontSize: 13, color: "var(--gold-dark)" }} onClick={onDetails}>Add details</button>}</p>}
           {state === "nophoto" && <p className="sl-bad">The photo did not load, so the card can&apos;t be downloaded. Reload the page.</p>}
           <div className="ic-btns">

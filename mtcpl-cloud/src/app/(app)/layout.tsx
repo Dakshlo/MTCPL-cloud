@@ -570,15 +570,16 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
     return (count ?? 0) + bulk + changes;
   }
 
-  // Mig 198 — salary batches awaiting the OWNER's approval before their HDFC CSV
-  // unlocks. Owner / developer only. Best-effort: pre-198 (no column) → null
-  // hides the item entirely.
+  // Mig 198 + 259 — salary batches SENT for the OWNER's approval before their
+  // HDFC CSV unlocks. One still being filled is not counted. Owner / developer
+  // only. Best-effort: no column → null hides the item entirely.
   async function fetchSalaryApprovalBadge(): Promise<number | null> {
     if (!["owner", "developer"].includes(profile.role)) return null;
     const { count, error: sErr } = await supabase
       .from("salary_batches")
       .select("*", { count: "exact", head: true })
-      .is("approved_at", null);
+      .is("approved_at", null)
+      .not("sent_at", "is", null);
     if (sErr) return null;
     return count ?? 0;
   }

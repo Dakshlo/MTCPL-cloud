@@ -16,7 +16,10 @@
  * said beside their name and cut from there; everything rarer (overtime,
  * bonus) stays behind Edit.
  *
- * A batch always says the ONE thing to do next, with its button.
+ * A batch always says the ONE thing to do next, with its button. It goes
+ * to the owner only when somebody presses "Send for approval" and has seen
+ * the total (mig 259); from then on nothing in it can be changed, by
+ * anybody, until the owner approves it or sends it back.
  */
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
@@ -27,13 +30,14 @@ import { absentCut, daysInSalaryMonth, payFigures } from "@/lib/salary-permissio
 import { compareUnits, unitNumber } from "@/lib/salary-units";
 import { KEEP_YOUR_PLACE_CSS, useKeepYourPlace } from "@/lib/use-keep-your-place";
 import { NO_DESIG, NO_ORG } from "./_ui/salary-ui";
-import { Confirm, RailItem, Refusal, RowMenu, SalaryStyles, Veil, Who, hold, keptView, useNoteView, useStay } from "./_ui/salary-parts";
+import { Confirm, RailItem, Refusal, RowMenu, SalaryStyles, SendBack, Veil, Who, hold, keptView, leaveFor, useFreshOnReturn, useNoteView, useStay } from "./_ui/salary-parts";
 import {
   Hero, PfExportControl, RegisterExportControl, btnGhost, btnPrimary, dayShort, daysText, groupByOrgDesig, inr, monthLabel, people, shiftMonth,
 } from "./salary-client";
+import { stamp } from "./salary-format";
 import {
   approveSalaryBatchAction, cutAdvanceAction, dropSalaryBatchAction, groupUnbatchedIntoBatchAction, markSalaryBatchPaidAction,
-  prepareSalaryBatchAction, removeSalaryPaymentAction, reopenSalaryBatchAction, saveDaysAction, unlockBatchHdfcAction,
+  prepareSalaryBatchAction, removeSalaryPaymentAction, reopenSalaryBatchAction, saveDaysAction, sendBackSalaryBatchAction, sendSalaryBatchAction, unlockBatchHdfcAction,
   unmarkSalaryPaymentPaidAction, updateSalaryPaymentAction, upsertSalaryEmployeeAction,
 } from "./actions";
 import { EmployeeSheet } from "./employee-sheet";
@@ -43,7 +47,8 @@ const unitName = (org: string) => (org === NO_ORG ? "No unit set" : org);
 const jobName = (d: string) => (d === NO_DESIG ? "No designation" : d);
 const orgOf = (x: { organization: string | null }) => (x.organization ?? "").trim() || NO_ORG;
 const jobOf = (x: { designation: string | null }) => (x.designation ?? "").trim() || NO_DESIG;
-const total = (rows: SalaryPaymentRow[]) => rows.reduce((a, r) => a + r.net, 0);
+const sumOf = (rows: SalaryPaymentRow[], of: (r: SalaryPaymentRow) => number) => Math.round(rows.reduce((a, r) => a + of(r), 0) * 100) / 100;
+const total = (rows: SalaryPaymentRow[]) => sumOf(rows, (r) => r.net);
 /** The number in this person's box: days worked, or days absent if fixed. */
 const isFixed = (r: SalaryPaymentRow) => r.salaryType === "fixed";
 const boxOf = (r: SalaryPaymentRow) => (isFixed(r) ? r.absentDays : r.attendanceDays);
@@ -65,9 +70,10 @@ function standing(batch: SalaryBatch, rows: SalaryPaymentRow[], approvalOn: bool
   const paid = batch.status === "paid" || draft.length === 0;
   const filed = !paid && !!batch.hdfcGeneratedAt;
   const approved = !approvalOn || !!batch.approvedAt;
-  const next: "paid" | "pay" | "days" | "fix" | "approve" | "file" =
-    paid ? "paid" : filed ? "pay" : noDays.length ? "days" : fix.length ? "fix" : !approved ? "approve" : "file";
-  return { draft, noDays, fix, paid, filed, approved, next };
+  const sent = approvalOn && !!batch.sentAt;
+  const next: "paid" | "pay" | "days" | "fix" | "send" | "approve" | "file" =
+    paid ? "paid" : filed ? "pay" : sent ? (approved ? "file" : "approve") : noDays.length ? "days" : fix.length ? "fix" : approvalOn ? "send" : "file";
+  return { draft, noDays, fix, paid, filed, sent, approved, next };
 }
 type Standing = ReturnType<typeof standing>;
 
@@ -77,8 +83,9 @@ function stateText(s: Standing, batch: SalaryBatch): { text: string; tone: strin
     case "pay": return { text: "Bank file downloaded. Mark as paid", tone: "sl-wait" };
     case "days": return { text: `Days to enter: ${s.noDays.length}`, tone: "sl-wait" };
     case "fix": return { text: `${s.fix.length} to fix`, tone: "sl-bad" };
-    case "approve": return { text: "Waiting for owner approval", tone: "sl-wait" };
-    default: return { text: "Ready for the bank file", tone: "sl-ok" };
+    case "send": return { text: "Ready. Send for approval", tone: "sl-wait" };
+    case "approve": return { text: "In approval, with the owner", tone: "sl-wait" };
+    default: return { text: "Approved. Download the bank file", tone: "sl-ok" };
   }
 }
 
@@ -124,6 +131,17 @@ function useDays(monthRows: SalaryPaymentRow[], monthYm: string) {
     let error = "";
     try {
       const res = await saveDaysAction(batchId, sent.map(([id, v]) => ({ id, days: v.days, absent: v.absent })));
+      if (!res.ok && res.locked) {
+        // Sent for approval from another screen meanwhile. The typed numbers
+        // go, or this screen would show days that were never sent.
+        queue.current.clear();
+        busy.current = false;
+        setTyped(new Map());
+        const p = new URLSearchParams(window.location.search);
+        p.set("toast", `Not saved. ${res.error}`);
+        router.replace(`/salary/pay?${p}`);
+        return;
+      }
       if (!res.ok) error = res.error;
     } catch {
       error = "No connection.";
@@ -157,6 +175,8 @@ function useDays(monthRows: SalaryPaymentRow[], monthYm: string) {
   const forget = useCallback((id: string) => setTyped((m) => { if (!m.has(id)) return m; const n = new Map(m); n.delete(id); return n; }), []);
 
   const unsaved = [...typed.values()].filter((t) => t.saving !== "done").length;
+  /** False while a typed day is not yet in the page's own copy. */
+  const settled = typed.size === 0;
   useEffect(() => {
     if (!unsaved) return;
     const stop = (e: BeforeUnloadEvent) => e.preventDefault();
@@ -172,7 +192,7 @@ function useDays(monthRows: SalaryPaymentRow[], monthYm: string) {
     return { ...now, ...payFigures(now, now.attendanceDays, now, monthYm), saving: t.saving };
   }), [monthRows, typed, monthYm]);
 
-  return { rows, save, forget, unsaved };
+  return { rows, save, forget, unsaved, settled };
 }
 
 /* ── The page ──────────────────────────────────────────────────────── */
@@ -190,7 +210,8 @@ export function PayView({ employees, organizations, designations, monthYm, month
   const [busyLabel, setBusyLabel] = useState("");
   useStay(busy, toast);
   const [starting, setStarting] = useState<{ unit: string | null } | null>(null);
-  const { rows, save, forget, unsaved } = useDays(monthRows, monthYm);
+  const { rows, save, forget, unsaved, settled } = useDays(monthRows, monthYm);
+  useFreshOnReturn();
 
   // A batch everybody was removed from is not worth a line.
   const live = useMemo(
@@ -233,12 +254,12 @@ export function PayView({ employees, organizations, designations, monthYm, month
         <BatchScreen
           key={open.batch.id}
           batch={open.batch} rows={open.rows} employees={employees} organizations={organizations} designations={designations} monthYm={monthYm} approvalOn={approvalEnabled} isBoss={isBoss}
-          unsaved={unsaved} toast={toast} act={act} save={save} forget={forget} onBack={() => show(null)}
+          unsaved={unsaved} settled={settled} act={act} save={save} forget={forget} onBack={() => show(null)}
         />
       ) : (
         <>
           <Hero
-            icon="" title="Pay salary" subtitle="Choose who to pay, enter the days, then download the bank file." toast={toast}
+            icon="" title="Pay salary" subtitle="Choose who to pay, enter the days, then send it to the owner for approval."
             right={
               <div className="sl-month">
                 <button type="button" aria-label="Previous month" onClick={() => turnTo(shiftMonth(monthYm, -1))}>‹</button>
@@ -325,15 +346,15 @@ export function PayView({ employees, organizations, designations, monthYm, month
 
 /* ── One batch ─────────────────────────────────────────────────────── */
 
-function BatchScreen({ batch, rows, employees, organizations, designations, monthYm, approvalOn, isBoss, unsaved, toast, act, save, forget, onBack }: {
-  batch: SalaryBatch; rows: Live[]; employees: SalaryEmployee[]; organizations: string[]; designations: string[]; monthYm: string; approvalOn: boolean; isBoss: boolean; unsaved: number; toast?: string;
+function BatchScreen({ batch, rows, employees, organizations, designations, monthYm, approvalOn, isBoss, unsaved, settled, act, save, forget, onBack }: {
+  batch: SalaryBatch; rows: Live[]; employees: SalaryEmployee[]; organizations: string[]; designations: string[]; monthYm: string; approvalOn: boolean; isBoss: boolean; unsaved: number; settled: boolean;
   act: Act; save: (batchId: string, items: DayEntry[]) => void; forget: (id: string) => void; onBack: () => void;
 }) {
   const kept = keptView<{ q: string; picked: { org: string; job: string | null } | null }>(batch.id);
   const [q, setQ] = useState(kept?.q ?? "");
   const [picked, setPick] = useState(kept?.picked ?? null);
   useNoteView(batch.id, { q, picked });
-  const [ask, setAsk] = useState<"paid" | "drop" | "cancel" | null>(null);
+  const [ask, setAsk] = useState<"send" | "approve" | "back" | "paid" | "drop" | "cancel" | null>(null);
   const [editId, setEditId] = useState<string | null>(null);
   const [personId, setPersonId] = useState<string | null>(null);
   const [cutId, setCutId] = useState<string | null>(null);
@@ -346,7 +367,8 @@ function BatchScreen({ batch, rows, employees, organizations, designations, mont
   const byId = useMemo(() => new Map(employees.map((e) => [e.id, e] as const)), [employees]);
   const lacking = (r: SalaryPaymentRow) => { const e = byId.get(r.employeeId); return e ? missingOf(e) : []; };
   const s = standing(batch, rows, approvalOn);
-  const locked = s.paid || s.filed;
+  // Sent for approval, approved, in a bank file or paid. The server refuses too.
+  const locked = s.paid || s.filed || s.sent;
   // One person marked "not paid" again: say who is and who is not.
   const somePaid = !s.paid && rows.some((r) => r.status === "paid");
   const units = useMemo(() => groupByOrgDesig(rows, (r) => r.organization, (r) => r.designation).orgGroups, [rows]);
@@ -369,63 +391,64 @@ function BatchScreen({ batch, rows, employees, organizations, designations, mont
   const owing = locked ? [] : rows.filter((r) => r.status === "draft" && r.advanceOpen > 0 && !r.advance);
 
   // One bank account on two people is nearly always one person entered twice.
-  const twins = useMemo(() => {
+  const sharing = useMemo(() => {
     const by = new Map<string, Live[]>();
     for (const r of rows) { const ac = (r.accountNumber ?? "").trim(); if (ac) by.set(ac, [...(by.get(ac) ?? []), r]); }
-    const out = new Map<string, string>();
-    for (const l of by.values()) if (l.length > 1) for (const r of l) out.set(r.id, l.filter((x) => x.id !== r.id).map((x) => x.employeeName).join(", "));
-    return out;
+    return [...by.values()].filter((l) => l.length > 1);
   }, [rows]);
+  const twinOf = (r: Live) => sharing.find((l) => l.includes(r))?.filter((x) => x !== r).map((x) => x.employeeName).join(", ");
 
   const editing = editId ? rows.find((r) => r.id === editId) ?? null : null;
   const cutting = cutId ? rows.find((r) => r.id === cutId) ?? null : null;
   const personRow = personId ? rows.find((r) => r.id === personId) ?? null : null;
   const person = personRow ? byId.get(personRow.employeeId) ?? null : null;
+  const daily = rows.filter((r) => !isFixed(r)).length;
   const steps = [
-    { t: "Days worked", done: s.paid || s.filed || !(s.noDays.length || s.fix.length), now: s.next === "days" || s.next === "fix" },
-    ...(approvalOn ? [{ t: "Owner approval", done: s.paid || s.approved, now: s.next === "approve" }] : []),
-    { t: "Bank file", done: s.paid || s.filed, now: s.next === "file" },
-    { t: "Paid", done: s.paid, now: s.next === "pay" },
+    {
+      t: "Fill the days", done: s.sent || s.filed || s.paid, now: s.next === "days" || s.next === "fix" || s.next === "send",
+      note: s.sent || s.filed || s.paid ? "Done" : s.noDays.length ? `${daily - s.noDays.length} of ${daily} entered` : s.fix.length ? `${s.fix.length} to fix` : "Ready to send",
+    },
+    ...(approvalOn ? [{ t: "Owner approval", done: s.paid || s.filed || (s.sent && s.approved), now: s.next === "approve", note: s.next === "approve" ? `Sent ${dayShort(batch.sentAt)}` : s.sent && batch.approvedAt ? `Approved ${dayShort(batch.approvedAt)}` : "" }] : []),
+    { t: "Bank file", done: s.paid || s.filed, now: s.next === "file", note: batch.hdfcGeneratedAt ? `Downloaded ${dayShort(batch.hdfcGeneratedAt)}` : s.next === "file" ? "Download it" : "" },
+    { t: "Paid", done: s.paid, now: s.next === "pay", note: s.paid && batch.paidAt ? `On ${dayShort(batch.paidAt)}` : s.next === "pay" ? "After the bank pays" : "" },
   ];
-  const excel = `/api/salary/hdfc-preview-export?month=${monthYm}&batch=${batch.id}`;
+  const menu = [
+    ...(s.filed && isBoss ? [
+      { label: "Allow the bank file again", run: () => act("Allowing…", unlockBatchHdfcAction, { batch_id: batch.id }) },
+      { label: "Cancel this batch…", danger: true, run: () => setAsk("cancel") },
+    ] : []),
+    ...(s.sent && s.approved && !s.filed && !s.paid && isBoss ? [{ label: "Send back to correct…", run: () => setAsk("back") }] : []),
+    ...(!s.paid && !s.filed && !somePaid && (!s.sent || isBoss) ? [{ label: "Delete this batch…", danger: true, run: () => setAsk("drop") }] : []),
+  ];
 
   return (
     <div>
       <style>{KEEP_YOUR_PLACE_CSS}</style>
       <button type="button" className="sl-back" onClick={onBack}>← {monthLabel(monthYm)}</button>
       <Hero
-        icon="" title={batch.label} toast={toast}
+        icon="" title={batch.label}
         subtitle={`${monthLabel(monthYm)}  ·  ${people(rows.length)}  ·  ${inr(total(rows))}`}
-        right={<>
-          {s.draft.length > 0 && <a href={excel} target="_blank" rel="noopener noreferrer" style={{ ...btnGhost, textDecoration: "none" }}>Excel to check</a>}
-          <RowMenu
-            name="this batch"
-            items={[
-              ...(s.filed && isBoss ? [
-                { label: "Allow the bank file again", run: () => act("Allowing…", unlockBatchHdfcAction, { batch_id: batch.id }) },
-                { label: "Cancel this batch…", danger: true, run: () => setAsk("cancel") },
-              ] : []),
-              ...(!s.paid && !s.filed ? [
-                { label: "Mark as paid without a file", run: () => setAsk("paid") },
-                ...(somePaid ? [] : [{ label: "Delete this batch…", danger: true, run: () => setAsk("drop") }]),
-              ] : []),
-              { label: "Back to the month", run: onBack },
-            ]}
-          />
-        </>}
+        right={menu.length > 0 && <RowMenu name="this batch" items={menu} />}
       />
 
-      <ol className="sl-steps">
-        {steps.map((x) => <li key={x.t} className={x.done ? "done" : x.now ? "now" : undefined}>{x.done ? "✓ " : ""}{x.t}</li>)}
-      </ol>
+      {batch.sentBackAt && !locked && (
+        <p className="sl-back-note"><b>The owner sent this back to be corrected</b>{batch.sentBackNote || "Change what is needed, then send it for approval again."}</p>
+      )}
 
-      <NextStep
-        s={s} batch={batch} monthYm={monthYm} isBoss={isBoss} somePaid={somePaid} unsaved={unsaved}
-        refused={rows.filter((r) => refused.includes(r.id)).map((r) => r.employeeName)}
-        lacking={lacking} onPerson={setPersonId} onPay={setEditId}
-        onApprove={() => act("Approving…", approveSalaryBatchAction, { batch_id: batch.id })}
-        onPaid={() => setAsk("paid")} onCancel={() => setAsk("cancel")}
-      />
+      <section className="sl-flow" aria-label="Where this batch is">
+        <ol className="sl-steps">
+          {steps.map((x, i) => (
+            <li key={x.t} className={x.done ? "done" : x.now ? "now" : undefined} aria-current={x.now ? "step" : undefined}>
+              <i aria-hidden>{x.done ? "✓" : i + 1}</i>{x.t}{x.note && <small>{x.note}</small>}
+            </li>
+          ))}
+        </ol>
+        <NextStep
+          s={s} batch={batch} monthYm={monthYm} isBoss={isBoss} somePaid={somePaid} unsaved={unsaved}
+          refused={rows.filter((r) => refused.includes(r.id)).map((r) => r.employeeName)}
+          lacking={lacking} onPerson={setPersonId} onPay={setEditId} onAsk={setAsk}
+        />
+      </section>
 
       {owing.length > 0 && (
         <div className="sl-advs">
@@ -480,8 +503,8 @@ function BatchScreen({ batch, rows, employees, organizations, designations, mont
                       <tr className="sl-cap"><td colSpan={9}>{g.title} <span>{g.list.length}</span></td></tr>
                       {g.list.map((r) => (
                         <PayRow
-                          key={r.id} r={r} locked={locked || r.status !== "draft"} twin={twins.get(r.id)} lack={lackText(lacking(r))} monthYm={monthYm} mark={somePaid}
-                          batchId={batch.id} onOpen={() => onOpen(r.id)} onCut={() => setCutId(r.id)}
+                          key={r.id} r={r} locked={locked || r.status !== "draft"} twin={twinOf(r)} lack={lackText(lacking(r))} monthYm={monthYm} mark={somePaid}
+                          batchId={batch.id} onOpen={() => { onOpen(r.id); leaveFor(r.employeeId, r.employeeName, settled); }} onCut={() => setCutId(r.id)}
                           onDays={(days) => save(batch.id, [{ id: r.id, days, absent: isFixed(r) }])} onRefuse={(on) => refuse(r.id, on)} onEdit={() => setEditId(r.id)} onPerson={() => setPersonId(r.id)}
                         />
                       ))}
@@ -500,13 +523,27 @@ function BatchScreen({ batch, rows, employees, organizations, designations, mont
         </div>
       </div>
 
+      {(ask === "send" || ask === "approve") && (
+        <Snapshot
+          rows={s.draft} label={batch.label} monthYm={monthYm} sending={ask === "send"}
+          twins={sharing.map((l) => l.map((r) => r.employeeName).join(" and "))}
+          onClose={() => setAsk(null)}
+          onYes={() => {
+            setAsk(null);
+            if (ask === "send") act("Sending to the owner…", sendSalaryBatchAction, { batch_id: batch.id, total: String(total(s.draft)) });
+            else act("Approving…", approveSalaryBatchAction, { batch_id: batch.id, sent_at: batch.sentAt ?? "" });
+          }}
+        />
+      )}
+      {ask === "back" && (
+        <SendBack label={batch.label} onClose={() => setAsk(null)} onYes={(note) => { setAsk(null); act("Sending it back…", sendBackSalaryBatchAction, { batch_id: batch.id, note }); }} />
+      )}
       {ask === "paid" && (
         <Confirm
           title="Mark as paid?" yes="Yes, all paid" onClose={() => setAsk(null)}
           onYes={() => { setAsk(null); act("Marking as paid…", markSalaryBatchPaidAction, { batch_id: batch.id, filed_at: batch.hdfcGeneratedAt ?? "" }); }}
         >
           <p>{people(s.draft.length)}, {inr(total(s.draft))} in all. Do this only after the money has left the bank.</p>
-          {s.noDays.length > 0 && <p className="sl-bad">{people(s.noDays.length)} still {s.noDays.length === 1 ? "has" : "have"} no days entered and will be recorded as paid ₹ 0.</p>}
         </Confirm>
       )}
       {ask === "drop" && (
@@ -569,7 +606,7 @@ function CancelSheet({ batch, rows, approvalOn, canDelete, onBack, onDelete, onC
       <p>{people(rows.length)}, {inr(total(rows))}. Bank file downloaded on {dayShort(batch.hdfcGeneratedAt)}.</p>
       <div className="sl-either" role="radiogroup" aria-label="What to do">
         <button type="button" role="radio" aria-checked={!del} onClick={() => setHow("back")}>
-          <b>Take it back to make changes</b>Days and amounts stay. {approvalOn ? "The owner approves it again, then a new bank file is made." : "A new bank file is made after."}
+          <b>Take it back to make changes</b>Days and amounts stay. {approvalOn ? "It is sent to the owner again, then a new bank file is made." : "A new bank file is made after."}
         </button>
         {canDelete && (
           <button type="button" role="radio" aria-checked={del} onClick={() => setHow("delete")}>
@@ -585,21 +622,74 @@ function CancelSheet({ batch, rows, approvalOn, canDelete, onBack, onDelete, onC
   );
 }
 
+/**
+ * The month's figures once more, in one look, before somebody commits to
+ * them: the accountant sending, or the owner approving.
+ */
+function Snapshot({ rows, label, monthYm, sending, twins, onYes, onClose }: {
+  rows: SalaryPaymentRow[]; label: string; monthYm: string; sending: boolean; twins: string[]; onYes: () => void; onClose: () => void;
+}) {
+  const line = (name: string, of: (r: SalaryPaymentRow) => number, sign: "+" | "−") => {
+    const v = sumOf(rows, of);
+    return v ? <div><span>{name}</span><span>{sign} {inr(v)}</span></div> : null;
+  };
+  const fixed = rows.filter(isFixed);
+  const absent = fixed.filter((r) => !!r.absentDays);
+  const owing = rows.filter((r) => r.advanceOpen > 0 && !r.advance);
+  const look = [
+    fixed.length === 0 ? "" : absent.length === 0
+      ? `No absent day is entered for ${people(fixed.length)} on a fixed salary`
+      : `Absent days cut: ${absent.map((r) => `${r.employeeName} ${r.absentDays}`).slice(0, 6).join(", ")}${absent.length > 6 ? ` and ${absent.length - 6} more` : ""}`,
+    owing.length ? `Has an advance, nothing cut this month: ${owing.map((r) => `${r.employeeName} ${inr(r.advanceOpen)}`).slice(0, 6).join(", ")}${owing.length > 6 ? ` and ${owing.length - 6} more` : ""}` : "",
+    ...twins.map((t) => `${t} have the same bank account`),
+  ].filter(Boolean);
+  return (
+    <Confirm title={sending ? `Send ${label} for approval?` : `Approve ${label}?`} no={sending ? "Not yet" : "Cancel"} yes={sending ? "Send for approval" : "Approve"} onYes={onYes} onClose={onClose}>
+      <p className="sl-total">{inr(total(rows))}</p>
+      <p>to {people(rows.length)} for {monthLabel(monthYm)}</p>
+      <div className="sl-sum" style={{ marginTop: 12 }}>
+        <div><span>Earned</span><span>{inr(sumOf(rows, (r) => r.gross))}</span></div>
+        {line("Overtime", (r) => r.otAmount, "+")}
+        {line("Bonus or extra", (r) => r.addition, "+")}
+        {line("PF", (r) => r.pfAmount, "−")}
+        {line("ESI", (r) => r.esiAmount, "−")}
+        {line("TDS", (r) => r.tdsAmount, "−")}
+        {line("Advance cut", (r) => r.advance, "−")}
+        {line("Other cuts", (r) => r.otherDeduction, "−")}
+        <div><span>To pay</span><span>{inr(total(rows))}</span></div>
+      </div>
+      {look.length > 0 && <div className="sl-look"><b>Check once</b><ul>{look.map((l) => <li key={l}>{l}</li>)}</ul></div>}
+      <p style={{ margin: "14px 0 0" }}>{sending ? "After this nothing can be changed, unless the owner sends it back." : "The bank file can be downloaded after this."}</p>
+    </Confirm>
+  );
+}
+
 /** The one thing to do now. */
-function NextStep({ s, batch, monthYm, isBoss, somePaid, unsaved, refused, lacking, onPerson, onPay, onApprove, onPaid, onCancel }: {
+function NextStep({ s, batch, monthYm, isBoss, somePaid, unsaved, refused, lacking, onPerson, onPay, onAsk }: {
   s: Standing; batch: SalaryBatch; monthYm: string; isBoss: boolean; somePaid: boolean; unsaved: number; refused: string[];
   lacking: (r: SalaryPaymentRow) => Missing[]; onPerson: (rowId: string) => void; onPay: (rowId: string) => void;
-  onApprove: () => void; onPaid: () => void; onCancel: () => void;
+  onAsk: (what: "send" | "approve" | "back" | "paid" | "cancel") => void;
 }) {
+  const plain = { ...btnGhost, background: "var(--surface)" };
+  // There from the start and grey until it can be pressed: the way to the
+  // owner is this button, and never the last day being typed.
+  const ready = s.next === "send" && refused.length === 0 && unsaved === 0;
+  const send = s.next === "days" || s.next === "fix" || s.next === "send" ? (
+    <button type="button" disabled={!ready} onClick={() => onAsk("send")} style={{ ...btnPrimary, padding: "12px 22px", ...(ready ? {} : { opacity: 0.45, cursor: "not-allowed" }) }}>
+      {unsaved > 0 ? "Saving days…" : "Send for approval"}
+    </button>
+  ) : null;
+
   if (s.next === "days") return (
     <div className="sl-next">
       <div><strong>Enter the days worked. {s.noDays.length} left</strong>Type the days and press Enter for the next person. It saves by itself. For a fixed salary, type only the days they were absent.</div>
+      {send}
     </div>
   );
   if (s.next === "fix") return (
     <div className="sl-next">
       <div>
-        <strong>{people(s.fix.length)} to fix before the bank file</strong>
+        <strong>{people(s.fix.length)} to fix before sending</strong>
         <ul className="sl-fix">
           {s.fix.map((r) => {
             const lack = lackText(lacking(r));
@@ -607,36 +697,51 @@ function NextStep({ s, batch, monthYm, isBoss, somePaid, unsaved, refused, lacki
               <li key={r.id}>
                 <span><b>{r.employeeName}</b>{r.fatherName && <small>{r.fatherName}</small>}</span>
                 <span>{lack || (r.net < 0 ? "The cuts are more than the pay" : "Nothing to pay this month")}</span>
-                <button type="button" style={{ ...btnGhost, padding: "6px 13px", background: "var(--surface)" }} aria-label={`${lack ? "Add details" : "Check pay"} for ${r.employeeName}`} onClick={() => (lack ? onPerson : onPay)(r.id)}>{lack ? "Add details" : "Check pay"}</button>
+                <button type="button" style={{ ...plain, padding: "6px 13px" }} aria-label={`${lack ? "Add details" : "Check pay"} for ${r.employeeName}`} onClick={() => (lack ? onPerson : onPay)(r.id)}>{lack ? "Add details" : "Check pay"}</button>
               </li>
             );
           })}
         </ul>
       </div>
+      {send}
     </div>
   );
-  if (refused.length > 0 && (s.next === "approve" || s.next === "file")) return (
+  if (s.next === "send") return (
     <div className="sl-next">
-      <div><strong>Correct the days of {refused.join(", ")}</strong>The number typed there is not possible in {monthLabel(monthYm)}, so it was not saved.</div>
+      {refused.length > 0
+        ? <div><strong>Correct the days of {refused.join(", ")}</strong>The number typed there is not possible in {monthLabel(monthYm)}, so it was not saved.</div>
+        : <div><strong>All days are entered. Check the list, then send it</strong>{people(s.draft.length)}, {inr(total(s.draft))} to pay. You can still change anything until you send it.</div>}
+      {send}
     </div>
   );
   if (s.next === "approve") return (
-    <div className="sl-next">
-      <div><strong>{isBoss ? "Approve this batch" : "Waiting for the owner to approve"}</strong>{people(s.draft.length)}, {inr(total(s.draft))} to pay. The bank file opens after approval.</div>
-      {isBoss && <button type="button" onClick={onApprove} disabled={unsaved > 0} style={btnPrimary}>Approve</button>}
+    <div className="sl-next held" role="status">
+      <div>
+        <strong>{isBoss ? "In approval, waiting for you" : "In approval, waiting for the owner"}</strong>
+        {people(s.draft.length)}, {inr(total(s.draft))} to pay. Sent on {stamp(batch.sentAt)}. {isBoss ? "Nothing can be changed while it waits." : "Nothing can be changed now. If something is wrong, ask the owner to send it back."}
+      </div>
+      {isBoss && <span>
+        <button type="button" onClick={() => onAsk("back")} style={{ ...btnGhost, padding: "11px 18px", background: "none", borderColor: "rgba(255,255,255,.6)", color: "#fff" }}>Send back</button>
+        <button type="button" onClick={() => onAsk("approve")} style={{ ...btnPrimary, padding: "12px 26px", background: "#fff", color: "#3b2a10" }}>Approve</button>
+      </span>}
     </div>
   );
   if (s.next === "file") return (
     <div className="sl-next">
-      <div><strong>Download the bank file</strong>{people(s.draft.length)}, {inr(total(s.draft))}. It downloads once, so nobody is paid twice.</div>
-      <BankFile month={monthYm} batchId={batch.id} wait={unsaved > 0} />
+      <div><strong>Approved. Download the bank file</strong>{people(s.draft.length)}, {inr(total(s.draft))}. It downloads once, so nobody is paid twice.</div>
+      <span>
+        <a href={`/api/salary/hdfc-preview-export?month=${monthYm}&batch=${batch.id}`} target="_blank" rel="noopener noreferrer" style={{ ...plain, textDecoration: "none" }}>Excel to check</a>
+        <BankFile month={monthYm} batchId={batch.id} />
+      </span>
     </div>
   );
   if (s.next === "pay") return (
     <div className="sl-next">
-      <div><strong>{somePaid ? `${people(s.draft.length)} not paid yet` : "Upload the file in HDFC, then mark as paid"}</strong>Bank file downloaded on {dayShort(batch.hdfcGeneratedAt)}. Amounts are locked now.</div>
-      {isBoss && <button type="button" onClick={onCancel} style={{ ...btnGhost, background: "var(--surface)" }}>Cancel batch</button>}
-      <button type="button" onClick={onPaid} style={btnPrimary}>Mark as paid</button>
+      <div><strong>{somePaid ? `${people(s.draft.length)} not paid yet` : "Upload the file in HDFC, then mark as paid"}</strong>Bank file downloaded on {dayShort(batch.hdfcGeneratedAt)}.</div>
+      <span>
+        {isBoss && <button type="button" onClick={() => onAsk("cancel")} style={plain}>Cancel batch</button>}
+        <button type="button" onClick={() => onAsk("paid")} style={btnPrimary}>Mark as paid</button>
+      </span>
     </div>
   );
   return <div className="sl-next quiet"><div><strong className="sl-ok">Paid{batch.paidAt ? ` on ${dayShort(batch.paidAt)}` : ""}</strong>Nothing more to do here.</div></div>;
@@ -644,11 +749,11 @@ function NextStep({ s, batch, monthYm, isBoss, somePaid, unsaved, refused, lacki
 
 /** Downloads in place, so the page knows the moment it happened: the server
  *  locks the batch with the same request, and a second file is refused. */
-function BankFile({ month, batchId, wait }: { month: string; batchId: string; wait: boolean }) {
+function BankFile({ month, batchId }: { month: string; batchId: string }) {
   const router = useRouter();
   const [state, setState] = useState<"idle" | "busy" | "done">("idle");
   const [err, setErr] = useState("");
-  const off = wait || state !== "idle";
+  const off = state !== "idle";
 
   async function download() {
     if (off) return;
@@ -677,7 +782,7 @@ function BankFile({ month, batchId, wait }: { month: string; batchId: string; wa
   return (
     <>
       <button type="button" onClick={download} disabled={off} style={{ ...btnPrimary, opacity: off ? 0.6 : 1 }}>
-        {wait ? "Saving days…" : state === "busy" ? "Downloading…" : state === "done" ? "Downloaded" : "Download bank file"}
+        {state === "busy" ? "Downloading…" : state === "done" ? "Downloaded" : "Download bank file"}
       </button>
       {err && <span className="sl-bad" style={{ flexBasis: "100%", fontSize: 12.5 }}>{err}</span>}
     </>

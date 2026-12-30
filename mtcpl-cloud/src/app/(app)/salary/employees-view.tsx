@@ -10,7 +10,8 @@
  *   /salary                       → the units, as a list
  *   /salary?unit=…                → that unit: jobs down the left, people right
  *   /salary?unit=…&desig=…        → one job in that unit
- *   a row                         → that person's own page, /salary/employee/…
+ *   a row                         → that person's own page, /salary/employee/…,
+ *                                   which is also where they are edited
  *
  * Unit and job live in the ADDRESS, not in state. The browser's Back
  * button then walks out the way you walked in, and a save — which
@@ -29,9 +30,9 @@ import { FinanceLoadingOverlay } from "@/components/finance-loading-overlay";
 import { unitNumber } from "@/lib/salary-units";
 import { KEEP_YOUR_PLACE_CSS, useKeepYourPlace } from "@/lib/use-keep-your-place";
 import { NO_DESIG, NO_ORG } from "./_ui/salary-ui";
-import { Confirm, RailItem, Refusal, RowMenu, SalaryStyles, hold, keptView, useNoteView, useStay } from "./_ui/salary-parts";
+import { Confirm, RailItem, Refusal, RowMenu, SalaryStyles, hold, keptView, leaveFor, useFreshOnReturn, useNoteView, useStay } from "./_ui/salary-parts";
 import {
-  Empty, Hero, btnGhost, btnPrimary, groupByOrgDesig, inr, people,
+  Empty, Hero, btnPrimary, groupByOrgDesig, inr, people,
 } from "./salary-client";
 import { SalaryImportButton } from "./salary-import";
 import { EmployeeSheet } from "./employee-sheet";
@@ -67,12 +68,14 @@ export function EmployeesView({ employees, advances, organizations, designations
   const at = useSearchParams();
   const [q, setQ] = useState(() => keptView<string>("employees") ?? "");
   useNoteView("employees", q);
-  const [editEmp, setEditEmp] = useState<SalaryEmployee | "new" | null>(null);
+  const [adding, setAdding] = useState(false);
   const [deleteEmp, setDeleteEmp] = useState<SalaryEmployee | null>(null);
   const [busy, startBusy] = useTransition();
   const [busyLabel, setBusyLabel] = useState("");
   useStay(busy, toast);
-  const { onOpen } = useKeepYourPlace("salary-people", "data-row");
+  useFreshOnReturn();
+  const { onOpen: keepPlace } = useKeepYourPlace("salary-people", "data-row");
+  const onOpen = (e: SalaryEmployee) => { keepPlace(e.id); leaveFor(e.id, e.name); };
 
   const units = useMemo(
     () => groupByOrgDesig(employees, (e) => e.organization, (e) => e.designation).orgGroups,
@@ -128,7 +131,7 @@ export function EmployeesView({ employees, advances, organizations, designations
 
   const needle = q.trim().toLowerCase();
   const found = needle
-    ? employees.filter((e) => [e.name, e.fatherName, e.phone, e.accountNumber, e.designation, e.organization]
+    ? employees.filter((e) => [e.name, e.fatherName, e.phone, e.accountNumber, e.designation, e.organization, e.code]
         .some((v) => (v ?? "").toLowerCase().includes(needle)))
     : [];
 
@@ -139,7 +142,6 @@ export function EmployeesView({ employees, advances, organizations, designations
       advances={advances}
       onOpen={onOpen}
       isBoss={isBoss}
-      onEdit={setEditEmp}
       onDelete={setDeleteEmp}
       onToggle={(e) => act(e.isActive ? "Deactivating…" : "Activating…", toggleSalaryEmployeeAction, { id: e.id, active: e.isActive ? "0" : "1" })}
     />
@@ -169,10 +171,9 @@ export function EmployeesView({ employees, advances, organizations, designations
               u.noBank ? `${u.noBank} without a bank account` : "",
             ].filter(Boolean).join("  ·  ")
           : "Choose a unit to see the people in it."}
-        toast={toast}
         right={<>
           {!unit && <SalaryImportButton />}
-          <button type="button" onClick={() => setEditEmp("new")} style={btnPrimary}>＋ Add employee</button>
+          <button type="button" onClick={() => setAdding(true)} style={btnPrimary}>＋ Add employee</button>
         </>}
       />
 
@@ -228,13 +229,13 @@ export function EmployeesView({ employees, advances, organizations, designations
         </>
       )}
 
-      {editEmp && (
+      {adding && (
         <EmployeeSheet
-          emp={editEmp === "new" ? null : editEmp}
+          emp={null}
           startUnit={unit && unit.org !== NO_ORG ? unit.org : ""}
           startDesig={desig && desig !== NO_DESIG ? desig : ""}
-          organizations={organizations} designations={designations} onClose={() => setEditEmp(null)}
-          onSave={(fd) => { setEditEmp(null); act("Saving…", upsertSalaryEmployeeAction, fd); }}
+          organizations={organizations} designations={designations} onClose={() => setAdding(false)}
+          onSave={(fd) => { setAdding(false); act("Saving…", upsertSalaryEmployeeAction, fd); }}
         />
       )}
       {deleteEmp && (
@@ -277,18 +278,18 @@ function UnitsHome({ units, onOpen }: { units: Unit[]; onOpen: (org: string) => 
 
 type PeopleGroup = { key: string; title: string; list: SalaryEmployee[]; showJob: boolean };
 
-function PeopleTable({ groups, sharesAccount, advances, isBoss, onOpen, onEdit, onDelete, onToggle }: {
+function PeopleTable({ groups, sharesAccount, advances, isBoss, onOpen, onDelete, onToggle }: {
   groups: PeopleGroup[]; sharesAccount: Map<string, string>; advances: Record<string, number>; isBoss: boolean;
-  onOpen: (id: string) => void; onEdit: (e: SalaryEmployee) => void;
+  onOpen: (e: SalaryEmployee) => void;
   onDelete: (e: SalaryEmployee) => void; onToggle: (e: SalaryEmployee) => void;
 }) {
   const router = useRouter();
   /** Anywhere on the row opens the person, unless something on it was
    *  pressed or an account number is being selected to copy. */
-  const open = (ev: React.MouseEvent, id: string) => {
+  const open = (ev: React.MouseEvent, e: SalaryEmployee) => {
     if ((ev.target as Element).closest("a, button") || window.getSelection()?.toString()) return;
-    onOpen(id);
-    router.push(`/salary/employee/${id}`);
+    onOpen(e);
+    router.push(`/salary/employee/${e.id}`);
   };
   return (
     <div className="sl-table sl-people">
@@ -306,9 +307,9 @@ function PeopleTable({ groups, sharesAccount, advances, isBoss, onOpen, onEdit, 
                 const benef = (e.beneficiaryName ?? "").trim();
                 const showBenef = benef && !e.name.trim().toUpperCase().startsWith(benef.toUpperCase());
                 return (
-                  <tr key={e.id} data-row={e.id} className={e.isActive ? undefined : "sl-off"} onClick={(ev) => open(ev, e.id)}>
+                  <tr key={e.id} data-row={e.id} className={e.isActive ? undefined : "sl-off"} onClick={(ev) => open(ev, e)}>
                     <td>
-                      <b className="sl-name"><Link className="sl-open" href={`/salary/employee/${e.id}`} onClick={() => onOpen(e.id)}>{e.name}</Link>{!e.isActive && <i className="sl-tag">Inactive</i>}</b>
+                      <b className="sl-name"><Link className="sl-open" href={`/salary/employee/${e.id}`} onClick={() => onOpen(e)}>{e.name}</Link>{!e.isActive && <i className="sl-tag">Inactive</i>}</b>
                       <small>{[g.showJob ? e.designation : null, e.phone].filter(Boolean).join(" · ") || "No phone"}</small>
                     </td>
                     <td className="sl-father">{e.fatherName || <span className="sl-none">Not entered</span>}</td>
@@ -333,7 +334,6 @@ function PeopleTable({ groups, sharesAccount, advances, isBoss, onOpen, onEdit, 
                       {!e.pfEnabled && !e.esiEnabled && !e.tdsEnabled && <span className="sl-none">—</span>}
                     </td>
                     <td className="sl-acts">
-                      <button type="button" onClick={() => onEdit(e)} style={{ ...btnGhost, padding: "6px 13px" }}>Edit</button>
                       <RowMenu
                         name={e.name}
                         items={[

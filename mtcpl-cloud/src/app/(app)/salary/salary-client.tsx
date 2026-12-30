@@ -11,16 +11,16 @@
  * The employee form is employee-sheet.tsx, used by the first two. Shared sub-components + helpers live here too.
  */
 
-import { useEffect, useMemo, useState, useTransition } from "react";
+import { useMemo, useState, useTransition } from "react";
 import Link from "next/link";
 import { FinanceLoadingOverlay } from "@/components/finance-loading-overlay";
 import { designationColor } from "@/lib/salary-designation-color";
 import { compareUnits } from "@/lib/salary-units";
 import { NO_DESIG, NO_ORG } from "./_ui/salary-ui";
-import { dayLong, dayShort, daysText, inr, monthLabel, people } from "./salary-format";
+import { dayLong, dayShort, daysText, inr, monthLabel, people, stamp } from "./salary-format";
 import type { SalaryPaymentRow, PendingBatch } from "./salary-types";
-import { Confirm, SalaryStyles } from "./_ui/salary-parts";
-import { dropSalaryBatchAction, approveSalaryBatchAction } from "./actions";
+import { Refusal, SalaryStyles, SendBack } from "./_ui/salary-parts";
+import { approveSalaryBatchAction, sendBackSalaryBatchAction } from "./actions";
 
 /* ── helpers + styles ──────────────────────────────────────────────── */
 
@@ -34,27 +34,17 @@ export const shiftMonth = (ym: string, delta: number): string => {
 export const btnPrimary: React.CSSProperties = { fontSize: 13, fontWeight: 800, padding: "10px 18px", borderRadius: 10, border: "none", color: "#fff", background: "var(--gold-dark)", cursor: "pointer", whiteSpace: "nowrap" };
 export const btnGhost: React.CSSProperties = { fontSize: 12.5, fontWeight: 700, padding: "9px 14px", borderRadius: 9, border: "1px solid var(--border)", background: "var(--bg)", color: "var(--text)", cursor: "pointer", whiteSpace: "nowrap" };
 
-/** Page hero — title + optional right slot, and a green toast when present. */
-export function Hero({ icon, title, subtitle, right, toast }: { icon: string; title: string; subtitle: string; right?: React.ReactNode; toast?: string }) {
-  const [showToast, setShowToast] = useState(true);
-  // A server-action redirect keeps this component mounted — re-show for each
-  // new toast so dismissing one doesn't hide all later ones.
-  useEffect(() => { setShowToast(true); }, [toast]);
+/** Page title, with room for a button. What a save answered is said by the
+ *  pill at the foot of the screen, and a refusal by <Refusal>. */
+export function Hero({ icon, title, subtitle, right }: { icon: string; title: string; subtitle: string; right?: React.ReactNode }) {
   return (
-    <>
-      <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 16, flexWrap: "wrap", marginBottom: 16, paddingBottom: 16, borderBottom: "1px solid var(--border)" }}>
-        <div>
-          <h1 style={{ margin: 0, fontSize: 22, fontWeight: 800, letterSpacing: "-0.02em" }}>{icon} {title}</h1>
-          <p style={{ margin: "4px 0 0", fontSize: 13, color: "var(--muted)", maxWidth: 660 }}>{subtitle}</p>
-        </div>
-        {right && <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>{right}</div>}
+    <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 16, flexWrap: "wrap", marginBottom: 16, paddingBottom: 16, borderBottom: "1px solid var(--border)" }}>
+      <div>
+        <h1 style={{ margin: 0, fontSize: 22, fontWeight: 800, letterSpacing: "-0.02em" }}>{icon} {title}</h1>
+        <p style={{ margin: "4px 0 0", fontSize: 13, color: "var(--muted)", maxWidth: 660 }}>{subtitle}</p>
       </div>
-      {toast && showToast && (
-        <div onClick={() => setShowToast(false)} style={{ marginBottom: 14, cursor: "pointer", border: "1px solid rgba(21,128,61,0.3)", background: "rgba(22,101,52,0.08)", color: "#15803d", borderRadius: 10, padding: "9px 13px", fontSize: 12.5, fontWeight: 700 }}>
-          ✓ {toast} <span style={{ float: "right", opacity: 0.6 }}>✕</span>
-        </div>
-      )}
-    </>
+      {right && <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>{right}</div>}
+    </div>
   );
 }
 
@@ -177,21 +167,22 @@ export function RegisterExportControl({ monthYm, rows }: { monthYm: string; rows
   );
 }
 
-/* ═══════════════════ ✅ BATCH APPROVAL VIEW (owner) ═══════════════════ */
+/* ═══════════════════ BATCH APPROVAL VIEW (owner) ═══════════════════ */
 
 export function SalaryApprovalsView({ batches, toast }: { batches: PendingBatch[]; toast?: string }) {
-  const [reject, setReject] = useState<PendingBatch | null>(null);
+  const [back, setBack] = useState<PendingBatch | null>(null);
   const [busy, startBusy] = useTransition();
-  const run = (action: (fd: FormData) => Promise<void>, id: string) => {
+  const run = (action: (fd: FormData) => Promise<void>, fields: Record<string, string>) => {
     const fd = new FormData();
-    fd.set("batch_id", id); fd.set("return_page", "approvals");
+    for (const [k, v] of Object.entries({ ...fields, return_page: "approvals" })) fd.set(k, v);
     startBusy(async () => { await action(fd); });
   };
   return (
     <div>
       <SalaryStyles />
       <FinanceLoadingOverlay show={busy} label="One moment…" />
-      <Hero icon="" title="Batch approval" subtitle="Open a batch to see the people in it. The bank file can be downloaded only after you approve." toast={toast} />
+      <Hero icon="" title="Batch approval" subtitle="Open a batch to see the people in it. The bank file can be downloaded only after you approve." />
+      <Refusal toast={toast} />
       {batches.length === 0 ? (
         <Empty>Nothing is waiting for your approval.</Empty>
       ) : (
@@ -200,24 +191,19 @@ export function SalaryApprovalsView({ batches, toast }: { batches: PendingBatch[
             <div key={b.id} className="sl-row" style={{ flexWrap: "wrap" }}>
               <span className="sl-row-name">
                 {b.label}
-                <small style={{ display: "block", fontSize: 12.5, fontWeight: 500, color: "var(--muted)" }}>{monthLabel(b.month)} · {b.employees} employee{b.employees === 1 ? "" : "s"} · made {dayShort(b.createdAt)}</small>
-                {b.noDays > 0 && <small className="sl-wait" style={{ display: "block", fontSize: 12.5 }}>Days not entered yet for {b.noDays}, so the total will go up</small>}
+                <small style={{ display: "block", fontSize: 12.5, fontWeight: 500, color: "var(--muted)" }}>{monthLabel(b.month)} · {b.employees} employee{b.employees === 1 ? "" : "s"} · sent {stamp(b.sentAt)}</small>
               </span>
               <span className="sl-row-amt">{inr(b.net)}</span>
               <span style={{ display: "inline-flex", gap: 8, flexWrap: "wrap" }}>
                 <Link href={`/salary/pay?month=${b.month}&batch=${b.id}`} style={{ ...btnGhost, textDecoration: "none" }}>Open</Link>
-                <button type="button" onClick={() => setReject(b)} style={{ ...btnGhost, color: "#b91c1c" }}>Reject</button>
-                <button type="button" onClick={() => run(approveSalaryBatchAction, b.id)} style={btnPrimary}>Approve</button>
+                <button type="button" onClick={() => setBack(b)} style={btnGhost}>Send back</button>
+                <button type="button" onClick={() => run(approveSalaryBatchAction, { batch_id: b.id, sent_at: b.sentAt })} style={btnPrimary}>Approve</button>
               </span>
             </div>
           ))}
         </div>
       )}
-      {reject && (
-        <Confirm title={`Reject ${reject.label}?`} yes="Reject and delete" danger onClose={() => setReject(null)} onYes={() => { setReject(null); run(dropSalaryBatchAction, reject.id); }}>
-          <p>The batch and the days entered in it are deleted. The employees themselves stay.</p>
-        </Confirm>
-      )}
+      {back && <SendBack label={back.label} onClose={() => setBack(null)} onYes={(note) => { setBack(null); run(sendBackSalaryBatchAction, { batch_id: back.id, note }); }} />}
     </div>
   );
 }

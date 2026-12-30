@@ -2754,7 +2754,7 @@ a > .acct-kpi {
   left: 50%;
   transform: translateX(-50%) translateY(0);
   background: var(--text);
-  color: #fff;
+  color: var(--surface);
   padding: 11px 20px;
   border-radius: 24px;
   font-size: 13.5px;

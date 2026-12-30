@@ -28,7 +28,7 @@ export default async function PersonPage({ params, searchParams }: {
   const isBoss = profile.role === "owner" || profile.role === "developer";
 
   const [person, { employees }] = await Promise.all([
-    UUID.test(id) ? loadPerson(admin, id, { id: profile.id, isBoss }) : null,
+    UUID.test(id) ? loadPerson(admin, id, isBoss) : null,
     loadEmployees(admin),
   ]);
   if (!person) redirect(`/salary?toast=${encodeURIComponent("That employee is no longer here")}`);
