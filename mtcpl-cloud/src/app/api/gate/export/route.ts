@@ -26,7 +26,7 @@ import ExcelJS from "exceljs";
 import { requireAuth } from "@/lib/auth";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { canAuditGate } from "@/lib/gate-access";
-import { challanState, readItems, tally, type GateItem } from "@/lib/gate";
+import { cameAt, challanState, readItems, tally, type GateItem } from "@/lib/gate";
 import { codesOutside } from "@/lib/gate-read";
 import { loadChallans } from "@/app/(app)/gate/_data";
 import { logAudit } from "@/lib/audit";
@@ -245,10 +245,10 @@ export async function GET(req: NextRequest) {
       cs.addRow([
         c.challan_no, ymd(c.created_at), clean(c.party), clean(c.purpose), ymd(c.left_at),
         // An entry slip names no challan, so its count is the entry.
-        ymd([c.last_in_at, ...c.returns.map((x) => x.created_at)].filter((x): x is string => !!x).sort().pop() ?? null),
+        ymd([c.last_in_at, ...c.returns.map(cameAt)].filter((x): x is string => !!x).sort().pop() ?? null),
         STATUS[st], clean(it.code), clean(it.name), clean(it.remark), clean(it.unit), it.qty,
         track ? t[i].back : "", track ? t[i].broken : "", track ? t[i].missing : "", track ? t[i].out : "",
-        ymd(c.returns.filter((r) => r.lines.some((l) => l.line === i)).map((r) => r.created_at).sort().pop() ?? null),
+        ymd(c.returns.filter((r) => r.lines.some((l) => l.line === i)).map(cameAt).sort().pop() ?? null),
       ]);
     });
   }

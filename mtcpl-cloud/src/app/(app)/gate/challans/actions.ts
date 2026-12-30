@@ -205,24 +205,47 @@ export async function cancelChallanAction(id: string): Promise<Res> {
   return { ok: true };
 }
 
-export async function confirmReturnAction(
-  id: string, movementId: string | null, lines: GateCount[], note: string,
+const isDay = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
+
+/** "The goods went out on …", from the gate sheet. Null takes it back. */
+export async function setLeftAction(id: string, on: string | null): Promise<Res> {
+  const me = await office();
+  if (!me) return NOT_ALLOWED;
+  if (on !== null && !isDay(on)) return { ok: false, error: "Choose the date they went out." };
+  const { error } = await createAdminSupabaseClient().rpc("gate_set_left", { p_challan: id, p_on: on });
+  if (error) return { ok: false, error: error.message };
+  await logAudit(me.id, on ? "gate_challan_left" : "gate_challan_left_undone", "gate_challan", id, { on });
+  refresh();
+  return { ok: true };
+}
+
+export type SheetDay = { on: string; lines: GateCount[] };
+
+/** The dates stamped on a gate sheet, all of them or none. */
+export async function enterSheetAction(
+  id: string, movementId: string | null, days: SheetDay[], note: string,
 ): Promise<Res<{ settled: boolean }>> {
   const me = await office();
   if (!me) return NOT_ALLOWED;
-  const clean = (Array.isArray(lines) ? lines : []).map((l) => ({
-    line: Math.trunc(Number(l.line)),
-    back: Number(l.back) || 0,
-    broken: Number(l.broken) || 0,
-    missing: Number(l.missing) || 0,
-  })).filter((l) => l.back || l.broken || l.missing);
+  const clean: SheetDay[] = [];
+  for (const d of Array.isArray(days) ? days : []) {
+    const lines = (Array.isArray(d.lines) ? d.lines : []).map((l) => ({
+      line: Math.trunc(Number(l.line)),
+      back: Number(l.back) || 0,
+      broken: Number(l.broken) || 0,
+      missing: Number(l.missing) || 0,
+    })).filter((l) => l.back || l.broken || l.missing);
+    if (!lines.length) continue;
+    if (!isDay(d.on)) return { ok: false, error: "Choose the date first." };
+    clean.push({ on: d.on, lines });
+  }
 
-  const { data, error } = await createAdminSupabaseClient().rpc("gate_confirm_return", {
-    p_challan: id, p_movement: movementId, p_lines: clean,
+  const { data, error } = await createAdminSupabaseClient().rpc("gate_enter_sheet", {
+    p_challan: id, p_movement: movementId, p_days: clean,
     p_note: String(note ?? "").trim().slice(0, 1000) || null, p_by: me.id,
   });
   if (error) return { ok: false, error: error.message };
-  await logAudit(me.id, "gate_challan_counted", "gate_challan", id, { lines: clean, settled: data === true });
+  await logAudit(me.id, "gate_challan_counted", "gate_challan", id, { days: clean, settled: data === true });
   refresh();
   return { ok: true, settled: data === true };
 }

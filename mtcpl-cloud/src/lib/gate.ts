@@ -112,6 +112,8 @@ export type GateChallan = {
   items: GateItem[];
   note: string | null;
   left_at: string | null;
+  /** The office typed the date off the gate sheet (mig 257). */
+  left_by_hand: string | null;
   last_in_at: string | null;
   last_checked_at: string | null;
   settled_at: string | null;
@@ -132,8 +134,25 @@ export type GateReturn = {
   confirmed_by: string | null;
   /** Booked from an entry slip, not counted by a person. */
   by_slip: boolean;
+  /** The date stamped on the gate sheet (mig 257); null = when entered. */
+  came_on: string | null;
   created_at: string;
 };
+
+/** When it came back, as a moment. Noon, so no timezone moves the day. */
+export const cameAt = (r: Pick<GateReturn, "came_on" | "created_at">) =>
+  r.came_on ? new Date(`${r.came_on}T12:00:00+05:30`).toISOString() : r.created_at;
+
+/** A moment as an Indian calendar date, YYYY-MM-DD. */
+export const istDay = (d: string | number | Date) =>
+  new Date(d).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+
+/** The big number on the gate sheet, also written on the stone:
+ *  GC-2627-0047 is 47. */
+export const sheetNo = (challanNo: string) => String(Number(challanNo.split("-").pop()) || challanNo);
+
+/** Lines on one printed gate sheet, each tall enough for a date stamp. */
+export const SHEET_LINES = 12;
 
 /** A piece we numbered ourselves, not a slab (mig 254). */
 export const isOwnCode = (code: string | undefined) => !!code?.startsWith("ITEM-");

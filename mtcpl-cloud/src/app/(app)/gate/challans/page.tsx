@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 
 import { requireAuth } from "@/lib/auth";
 import { canAuditGate } from "@/lib/gate-access";
-import { challanState, itemText, tally } from "@/lib/gate";
+import { cameAt, challanState, istDay, itemText, tally } from "@/lib/gate";
 import { gateAlertConfigured, getGateAlertNumbers } from "@/lib/wa-gate-alert";
 import { loadChallans } from "../_data";
 import { ChallanList, type ListRow } from "./list-client";
@@ -17,7 +17,7 @@ export default async function ChallansPage() {
   if (!canAuditGate(profile)) redirect("/gate");
 
   const [challans, numbers] = await Promise.all([loadChallans(), getGateAlertNumbers()]);
-  const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+  const today = istDay(Date.now());
 
   const rows: ListRow[] = challans.map((c) => {
     const t = tally(c.items, c.returns);
@@ -32,6 +32,7 @@ export default async function ChallansPage() {
       party: c.party,
       state,
       made: c.created_at,
+      madeDay: istDay(c.created_at),
       left_at: c.left_at,
       expected: c.expected_back,
       late: !!c.expected_back && c.expected_back < today && (state === "out" || state === "check"),
@@ -44,7 +45,7 @@ export default async function ChallansPage() {
           code: it.code, name: it.name,
           now: !c.returnable ? "sent, not coming back" : t[i].broken ? "came back broken" : t[i].missing ? "missing" : t[i].back ? "came back"
             : state === "cancelled" ? "cancelled" : c.left_at ? "outside" : "not left yet",
-          at: by?.created_at ?? c.left_at,
+          at: by ? cameAt(by) : c.left_at,
         }];
       }),
       lost: t.reduce((n, x) => n + x.broken + x.missing, 0),

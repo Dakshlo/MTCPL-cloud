@@ -63,6 +63,23 @@ export function ChallanStyles() {
 .gc-found-row:hover:not(:disabled) { background: var(--surface-alt) !important; }
 .gc-found-row:disabled { cursor: default; opacity: .7; }
 .gc-found-row:last-child { border-bottom: none !important; }
+.gc-sheet { padding: 3px 10px; border: 2px solid var(--text); border-radius: 7px; font-size: 14px; font-weight: 800; white-space: nowrap; }
+.gc-next { border-color: var(--gold-border); background: var(--gold-subtle); }
+.gc-stamp { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 9px; }
+.gc-stamp input { width: 190px; }
+.gc-sheet-lines { margin-top: 12px; border-top: 1px solid var(--border); }
+.gc-mark { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 9px 0; border-bottom: 1px solid var(--border); font-size: 14px; }
+.gc-mark-n { color: var(--muted); font-size: 13px; text-align: right; }
+.gc-marks { display: flex; gap: 7px; align-items: flex-end; }
+.gc-marks input { width: 92px; padding: 7px 9px; }
+.gc-chip { padding: 8px 6px; width: 122px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-family: inherit; font-size: 13px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+.gc-chip:disabled { opacity: .5; cursor: default; }
+.gc-chip--on { background: var(--success-bg); border-color: var(--success); color: var(--success); }
+.gc-chip--broken.gc-chip--on, .gc-chip--missing.gc-chip--on { background: var(--danger-bg); border-color: var(--danger); color: var(--danger); }
+.gc-rowwrap { display: flex; align-items: center; border-bottom: 1px solid var(--border); }
+.gc-rowwrap:last-child { border-bottom: none; }
+.gc-rowwrap .gc-row { flex: 1 1 auto; min-width: 0; border-bottom: none; }
+.gc-rowwrap .gc-btn { margin-right: 14px; flex: 0 0 auto; }
 .gc-scroll { overflow-x: auto; }
 .gc-t { width: 100%; border-collapse: collapse; font-size: 14px; }
 .gc-t th { text-align: right; font-size: 12px; color: var(--muted); font-weight: 700; padding: 6px 8px; white-space: nowrap; }
@@ -77,6 +94,14 @@ export function ChallanStyles() {
 .gc-shots { display: flex; gap: 8px; flex-wrap: wrap; width: 100%; }
 .gc-shots img { width: 92px; height: 92px; object-fit: cover; border-radius: 8px; border: 1px solid var(--border); display: block; }
 @media (max-width: 700px) {
+  .gc-mark { grid-template-columns: 20px minmax(0, 1fr); }
+  .gc-marks { grid-column: 1 / -1; }
+  .gc-marks > * { flex: 1 1 0; min-width: 0; padding-left: 6px; padding-right: 6px; }
+  .gc-marks > label { padding: 0; }
+  .gc-marks input { width: 100%; }
+  .gc-rowwrap { flex-wrap: wrap; }
+  .gc-rowwrap .gc-row { flex-basis: 100%; }
+  .gc-rowwrap .gc-btn { margin: 0 16px 13px; }
   .gc-row { grid-template-columns: minmax(0, 1fr) auto; }
   .gc-row .gc-no { grid-column: 1 / -1; }
   .gc-item { grid-template-columns: 20px minmax(0, 1fr) 72px 72px 26px; }

@@ -228,12 +228,14 @@ async function alreadyBack(admin: Admin, read: string): Promise<string | null> {
 export async function syncChallan(admin: Admin, challanId: string): Promise<void> {
   const [{ data: moves }, { data: ch }] = await Promise.all([
     admin.from("gate_movements").select("id, direction, moved_at").eq("challan_id", challanId).order("moved_at"),
-    admin.from("gate_challans").select("returnable, settled_at").eq("id", challanId).maybeSingle(),
+    admin.from("gate_challans").select("returnable, settled_at, left_by_hand").eq("id", challanId).maybeSingle(),
   ]);
   const rows = (moves ?? []) as Array<{ id: string; direction: string; moved_at: string }>;
-  const c = ch as { returnable: boolean; settled_at: string | null } | null;
+  const c = ch as { returnable: boolean; settled_at: string | null; left_by_hand: string | null } | null;
   if (!c) return;
-  const left = rows.find((r) => r.direction === "out")?.moved_at ?? null;
+  const left = rows.find((r) => r.direction === "out")?.moved_at
+    // No photo: the date the office typed off the gate sheet stands.
+    ?? c.left_by_hand;
   const patch: Record<string, unknown> = {
     left_at: left,
     last_in_at: rows.filter((r) => r.direction === "in").pop()?.moved_at ?? null,
