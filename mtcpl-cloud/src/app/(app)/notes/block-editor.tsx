@@ -31,11 +31,13 @@
  * misses it, marks are the next thing to build, not HTML.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   BLOCK_TYPES, MAX_INDENT, REPEATS, REPEAT_LABELS, bulletAt, canIndent,
-  chipLabel, dayToInstant, indentOf, instantToDay, instantToTime, isOverdue,
-  newBlock, numberAt, numberLabel, parseRepeat, todayInIndia, whenLabel,
+  canMoveIn, canMoveOut, chipLabel, dayToInstant, depthOf, dueLabel, groupEnd,
+  indentOf, instantToDay, instantToTime, isDone, isListType, isOverdue,
+  lineStates, markDone, moveIn, moveOut, newBlock, nextPointAt, notDone,
+  numberAt, numberLabel, parseRepeat, progressOf, todayInIndia, whenLabel,
   type Block, type BlockType, type Repeat,
 } from "@/lib/notes";
 
@@ -244,18 +246,36 @@ function RemindControl({
   );
 }
 
+/** How long after one Done before the next is believed. The line he
+ *  pressed has moved and another has slid under the pointer, so the
+ *  second half of a double click would finish somebody else's work. */
+const DONE_AGAIN_MS = 500;
+
 export function BlockEditor({
   blocks,
   setBlocks,
   onDirty,
+  hideDone,
+  setHideDone,
 }: {
   blocks: Block[];
   setBlocks: (next: Block[]) => void;
   onDirty: () => void;
+  /** Fold the done lines away (his own setting, saved with the font). */
+  hideDone: boolean;
+  setHideDone: (v: boolean) => void;
 }) {
   const refs = useRef(new Map<string, HTMLDivElement>());
-  // Which block to put the caret in after the next render, and where.
-  const focusWanted = useRef<{ id: string; at: "start" | "end" } | null>(null);
+  // Which block to put the caret in after the next render, and where:
+  // an end of it, or so many letters in.
+  const focusWanted = useRef<{ id: string; at: "start" | "end" | number } | null>(null);
+  const lastDone = useRef(0);
+  /** Where every row was before a move, so it can be seen to travel. */
+  const flip = useRef<Map<string, number> | null>(null);
+
+  const states = lineStates(blocks);
+  const progress = progressOf(blocks, states);
+  const hidden = (i: number) => hideDone && states[i].finished;
   const [slash, setSlash] = useState<{ id: string; q: string } | null>(null);
 
   const setRef = useCallback((id: string, el: HTMLDivElement | null) => {
@@ -269,6 +289,41 @@ export function BlockEditor({
       const el = refs.current.get(b.id);
       if (el && el.textContent !== b.text) el.textContent = b.text;
     }
+    // hideDone too: a line unfolded again is a new, empty element.
+  }, [blocks, hideDone]);
+
+  /**
+   * A moved line slides to its new place.
+   *
+   * Done sends a line to the top of its list, which on a long page is
+   * off the screen. Without the slide it simply is not there any more,
+   * and that reads as deleted.
+   */
+  const remember = () => {
+    const at = new Map<string, number>();
+    refs.current.forEach((el, id) => {
+      const row = el.closest(".nb-row");
+      if (row) at.set(id, row.getBoundingClientRect().top);
+    });
+    flip.current = at;
+  };
+
+  useLayoutEffect(() => {
+    const was = flip.current;
+    if (!was) return;
+    flip.current = null;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    refs.current.forEach((el, id) => {
+      const row = el.closest(".nb-row");
+      const before = was.get(id);
+      if (!row || before === undefined) return;
+      const by = before - row.getBoundingClientRect().top;
+      if (Math.abs(by) < 1) return;
+      row.animate(
+        [{ transform: `translateY(${by}px)` }, { transform: "none" }],
+        { duration: 280, easing: "cubic-bezier(.2,.8,.2,1)" },
+      );
+    });
   }, [blocks]);
 
   useEffect(() => {
@@ -280,7 +335,13 @@ export function BlockEditor({
     el.focus();
     const range = document.createRange();
     range.selectNodeContents(el);
-    range.collapse(want.at === "start");
+    const words = el.firstChild;
+    if (typeof want.at === "number" && words) {
+      range.setStart(words, Math.min(want.at, words.textContent?.length ?? 0));
+      range.collapse(true);
+    } else {
+      range.collapse(want.at === "start" || want.at === 0);
+    }
     const sel = window.getSelection();
     sel?.removeAllRanges();
     sel?.addRange(range);
@@ -293,6 +354,29 @@ export function BlockEditor({
     r.selectNodeContents(el);
     r.setEnd(sel.getRangeAt(0).endContainer, sel.getRangeAt(0).endOffset);
     return r.toString().length === 0;
+  };
+
+  /** The caret, or the selection, as two counts of letters. */
+  const caretSpan = (el: HTMLElement | undefined, len: number): [number, number] => {
+    const sel = window.getSelection();
+    if (!el || !sel || sel.rangeCount === 0) return [len, len];
+    const r = sel.getRangeAt(0);
+    if (!el.contains(r.startContainer) || !el.contains(r.endContainer)) return [len, len];
+    const upTo = (node: Node, off: number) => {
+      const x = document.createRange();
+      x.selectNodeContents(el);
+      x.setEnd(node, off);
+      return x.toString().length;
+    };
+    return [upTo(r.startContainer, r.startOffset), upTo(r.endContainer, r.endOffset)];
+  };
+
+  /** The next line up or down that can hold the caret: not a divider,
+   *  and not a done line that is folded away. */
+  const nextLine = (i: number, by: 1 | -1): number => {
+    let k = i + by;
+    while (blocks[k] && (blocks[k].type === "divider" || hidden(k))) k += by;
+    return blocks[k] ? k : -1;
   };
 
   const patch = (i: number, p: Partial<Block>) => {
@@ -370,20 +454,44 @@ export function BlockEditor({
     const b = blocks[i];
     // A list carries on; everything else drops back to plain text, so
     // Enter twice at the end of a list gets you out of it.
-    const carry = b.type === "bullet" || b.type === "number" || b.type === "todo";
-    const depth = indentOf(b);
-    if (carry && b.text.trim() === "") {
+    const carry = isListType(b.type);
+    const depth = depthOf(b);
+    if (carry && b.text.trim() === "" && !isDone(b)) {
       // An empty indented list line steps OUT before it gives up being
       // a list at all, so Enter walks back up the levels the way it
       // walked down them.
-      if (depth > 0) { patch(i, { indent: depth - 1 }); return; }
+      if (depth > 0) { back(i); return; }
       patch(i, { type: "p", checked: undefined });
       return;
     }
     const fresh = newBlock(carry ? b.type : "p", "", carry ? depth : 0);
-    if (carry && b.type === "todo") fresh.checked = false;
+    if (b.type === "todo") fresh.checked = false;
     const next = blocks.slice();
-    next.splice(i + 1, 0, fresh);
+    const [from, to] = caretSpan(refs.current.get(b.id), b.text.length);
+
+    // Enter at the head of a line that has words: room above it, and
+    // the caret stays with the words.
+    if (from === 0 && to === 0 && b.text && !isDone(b)) {
+      next.splice(i, 0, fresh);
+      setBlocks(next);
+      onDirty();
+      focusWanted.current = { id: b.id, at: "start" };
+      return;
+    }
+
+    // In the middle of one, the rest of the words go down with it. A
+    // done line is never cut in two: it is finished.
+    if (!isDone(b)) {
+      fresh.text = b.text.slice(to);
+      next[i] = { ...b, text: b.text.slice(0, from) };
+    }
+    /**
+     * The next POINT, not the next line.
+     *
+     * Put directly underneath, a new "3." after "2. vinay" landed
+     * between vinay and vinay's own sub-points, and took them.
+     */
+    next.splice(carry ? nextPointAt(blocks, i) : i + 1, 0, fresh);
     setBlocks(next);
     onDirty();
     focusWanted.current = { id: fresh.id, at: "start" };
@@ -463,30 +571,42 @@ export function BlockEditor({
   };
 
   /**
-   * Push a line in, or pull it back out.
+   * Push a point in, or pull it back out, with everything under it.
    *
-   * A line may only ever be one step deeper than the one above it.
-   * Without that rule you can Tab the first line of a page to depth 3
-   * and get a sub-sub-sub-item of nothing — numbered i., because its
-   * run has no parent to count from. With it, depth is always
+   * Tab and Shift+Tab, and the two arrows beside the words. The rules
+   * for where a point may go are in lib/notes; a line may only ever be
+   * one step deeper than the one above it, so depth is always
    * something you can see the reason for on screen.
    */
-  const shift = (i: number, by: 1 | -1) => {
+  const go = (i: number, next: Block[]) => {
+    if (next === blocks) return;
+    remember();
+    setBlocks(next);
+    onDirty();
+    focusWanted.current = { id: blocks[i].id, at: "end" };
+  };
+  const forward = (i: number) => go(i, moveIn(blocks, i));
+  const back = (i: number) => go(i, moveOut(blocks, i));
+
+  /**
+   * Done, and Not done.
+   *
+   * The caret lets go of the line first. Left in it, the page would
+   * follow the line up to the top of a long list and he would have to
+   * find his way back to the point he was on.
+   */
+  const setDone = (i: number, done: boolean) => {
     const b = blocks[i];
-    if (!canIndent(b.type)) return false;
-    const d = indentOf(b);
-    if (by < 0) {
-      if (d === 0) return false;
-      patch(i, { indent: d - 1 });
-      return true;
-    }
-    const above = i > 0 ? blocks[i - 1] : null;
-    const ceiling = above && canIndent(above.type)
-      ? Math.min(indentOf(above) + 1, MAX_INDENT)
-      : 0;
-    if (d >= ceiling) return false;
-    patch(i, { indent: d + 1 });
-    return true;
+    if (!isListType(b.type) || isDone(b) === done) return;
+    if (done && !b.text.trim()) return;
+    const now = Date.now();
+    if (now - lastDone.current < DONE_AGAIN_MS) return;
+    lastDone.current = now;
+    const el = refs.current.get(b.id);
+    if (el && document.activeElement === el) el.blur();
+    remember();
+    setBlocks(markDone(blocks, i, done, new Date(now).toISOString()));
+    onDirty();
   };
 
   /**
@@ -501,26 +621,20 @@ export function BlockEditor({
    */
   const canSub = (i: number) => {
     const b = blocks[i];
-    const d = indentOf(b);
-    return b.text.trim() === ""
-      ? d < ceilingUnder(i > 0 ? blocks[i - 1] : null)
-      : d < MAX_INDENT;
+    if (isDone(b)) return false;
+    return b.text.trim() === "" ? canMoveIn(blocks, i) : depthOf(b) < MAX_INDENT;
   };
 
   const addSub = (i: number) => {
     const b = blocks[i];
     if (!canSub(i)) return;
-    if (b.text.trim() === "") {
-      if (shift(i, 1)) focusWanted.current = { id: b.id, at: "end" };
-      return;
-    }
-    const d = indentOf(b);
-    let end = i + 1;
-    while (end < blocks.length && canIndent(blocks[end].type) && indentOf(blocks[end]) > d) end++;
+    if (b.text.trim() === "") { forward(i); return; }
+    const d = depthOf(b);
+    const end = groupEnd(blocks, i);
     // Pressed twice: go back to the blank one waiting there, rather
     // than stacking up empty numbers.
     const last = blocks[end - 1];
-    if (end - 1 > i && last.text.trim() === "" && indentOf(last) === d + 1) {
+    if (end - 1 > i && last.text.trim() === "" && depthOf(last) === d + 1) {
       focusWanted.current = { id: last.id, at: "end" };
       setBlocks(blocks.slice());
       return;
@@ -532,10 +646,6 @@ export function BlockEditor({
     setBlocks(next);
     onDirty();
     focusWanted.current = { id: fresh.id, at: "start" };
-  };
-
-  const stepOut = (i: number) => {
-    if (shift(i, -1)) focusWanted.current = { id: blocks[i].id, at: "end" };
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>, i: number) => {
@@ -560,14 +670,14 @@ export function BlockEditor({
      */
     if (e.key === "Tab") {
       e.preventDefault();
-      if (shift(i, e.shiftKey ? -1 : 1)) {
-        focusWanted.current = { id: b.id, at: "end" };
-      }
+      if (e.shiftKey) back(i);
+      else forward(i);
       return;
     }
 
     if (e.key === "Enter") {
       e.preventDefault();
+      if (e.metaKey || e.ctrlKey) { setDone(i, !isDone(b)); return; }
       if (!e.shiftKey && slash?.id === b.id) {
         const hits = slashHits(slash.q);
         if (hits.length) { applySlash(i, hits[0]); return; }
@@ -580,13 +690,19 @@ export function BlockEditor({
     }
 
     if (e.key === "Backspace" && caretAtStart(el)) {
+      // A done line emptied of its words is only a tick; one press
+      // takes the tick off, and the next treats it as any empty line.
+      if (isDone(b)) {
+        if (b.text === "") { e.preventDefault(); patch(i, notDone(b)); return; }
+        if (depthOf(b) > 0) { e.preventDefault(); return; }
+      }
       // An indented line steps out before anything else happens. The
       // alternative is that Backspace at the head of a sub-item
       // swallows it into the line above, which is never what somebody
       // tidying up an indent meant.
-      if (indentOf(b) > 0) {
+      if (depthOf(b) > 0) {
         e.preventDefault();
-        patch(i, { indent: indentOf(b) - 1 });
+        back(i);
         focusWanted.current = { id: b.id, at: "start" };
         return;
       }
@@ -602,27 +718,51 @@ export function BlockEditor({
         e.preventDefault();
         const prev = blocks[i - 1];
         const next = blocks.slice();
+        if (prev.type === "divider") {
+          // A divider has nowhere to show words. Joining onto one made
+          // them disappear; take the divider away instead.
+          next.splice(i - 1, 1);
+          setBlocks(next);
+          onDirty();
+          focusWanted.current = { id: b.id, at: "start" };
+          return;
+        }
+        if (hidden(i - 1)) {
+          // Never join onto a line he cannot see. An empty line still
+          // goes; one with words stays where it is.
+          const k = nextLine(i, -1);
+          if (b.text !== "" || k < 0) return;
+          next.splice(i, 1);
+          setBlocks(next);
+          onDirty();
+          focusWanted.current = { id: blocks[k].id, at: "end" };
+          return;
+        }
         next[i - 1] = { ...prev, text: prev.text + b.text };
         next.splice(i, 1);
         setBlocks(next);
         onDirty();
-        focusWanted.current = { id: prev.id, at: prev.text ? "end" : "start" };
+        // Where the two halves met, which is where he was.
+        focusWanted.current = { id: prev.id, at: prev.text.length };
       }
       return;
     }
 
-    if (e.key === "ArrowUp" && i > 0 && caretAtStart(el)) {
+    if (e.key === "ArrowUp" && caretAtStart(el)) {
+      const k = nextLine(i, -1);
+      if (k < 0) return;
       e.preventDefault();
-      focusWanted.current = { id: blocks[i - 1].id, at: "end" };
+      focusWanted.current = { id: blocks[k].id, at: "end" };
       setBlocks(blocks.slice());
       return;
     }
-    if (e.key === "ArrowDown" && i < blocks.length - 1) {
-      const sel = window.getSelection();
-      const atEnd = sel && sel.focusOffset === (el.textContent ?? "").length;
-      if (atEnd) {
+    if (e.key === "ArrowDown") {
+      const len = (el.textContent ?? "").length;
+      const atEnd = caretSpan(el, 0)[1] === len;
+      const k = nextLine(i, 1);
+      if (atEnd && k >= 0) {
         e.preventDefault();
-        focusWanted.current = { id: blocks[i + 1].id, at: "start" };
+        focusWanted.current = { id: blocks[k].id, at: "start" };
         setBlocks(blocks.slice());
       }
     }
@@ -661,8 +801,23 @@ export function BlockEditor({
   };
 
   return (
+    <>
+    {/* Only once something is done. A page of plain writing has no
+        progress to report. */}
+    {progress.done > 0 && (
+      <div className="nb-prog">
+        <span className="nb-prog-bar" aria-hidden>
+          <i style={{ width: `${Math.round((progress.done / progress.all) * 100)}%` }} />
+        </span>
+        <span className="nb-prog-n">{progress.done} of {progress.all} done</span>
+        <button type="button" className="nb-prog-btn" onClick={() => setHideDone(!hideDone)}>
+          {hideDone ? "Show done" : "Hide done"}
+        </button>
+      </div>
+    )}
     <div className="nb-doc">
       {blocks.map((b, i) => {
+        if (hidden(i)) return null;
         if (b.type === "divider") {
           return (
             <div key={b.id} className="nb-row nb-row--divider">
@@ -689,12 +844,20 @@ export function BlockEditor({
         // the depth of a line that cannot carry one, and a screen that
         // kept drawing it would quietly disagree with the next reload.
         const depth = canIndent(b.type) ? indentOf(b) : 0;
-        const isList = b.type === "bullet" || b.type === "number" || b.type === "todo";
+        const isList = isListType(b.type);
+        const done = isDone(b);
+        const { finished, kids, kidsDone } = states[i];
+        const doneOn = done ? dueLabel(b.doneAt) : "";
+        const canIn = isList && canMoveIn(blocks, i);
+        const canOut = isList && canMoveOut(blocks, i);
 
         return (
           <div
             key={b.id}
-            className={`nb-row nb-row--${b.type}${isList ? " nb-row--list" : ""}`}
+            className={`nb-row nb-row--${b.type}${isList ? " nb-row--list" : ""}${
+              done ? " nb-row--done" : finished ? " nb-row--under" : ""}${
+              isList && kids > 0 && depth === 0 ? " nb-row--head" : ""}${
+              doneOn || kidsDone > 0 ? " nb-row--note" : ""}`}
             /* A list line is only as wide as its words, so its buttons
                can sit beside them. The blank paper to the right still
                has to put the caret on the line. */
@@ -707,13 +870,25 @@ export function BlockEditor({
             /* An inline style rather than a class per depth: it is one
                number, and four classes that only differ by a padding
                is four things to keep in step with MAX_INDENT. */
-            style={depth ? { marginLeft: depth * 26 } : undefined}
+            style={depth ? { marginLeft: depth * 26, "--deep": `${depth * 26}px` } as React.CSSProperties : undefined}
             data-indent={depth || undefined}
           >
-            {b.type === "bullet" && (
+            {done && b.type !== "todo" && (
+              <button
+                type="button"
+                className="nb-tick"
+                title="Not done yet"
+                aria-label="Done. Press if it is not done yet"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setDone(i, false)}
+              >
+                ✓
+              </button>
+            )}
+            {b.type === "bullet" && !done && (
               <span className="nb-marker" aria-hidden>{bulletAt(depth)}</span>
             )}
-            {b.type === "number" && (
+            {b.type === "number" && !done && (
               <span className="nb-marker nb-marker--num" aria-hidden>
                 {numberLabel(numberAt(blocks, i), depth)}
               </span>
@@ -725,7 +900,8 @@ export function BlockEditor({
                 role="checkbox"
                 aria-checked={b.checked === true}
                 className={`nb-check${b.checked ? " nb-check--on" : ""}`}
-                onClick={() => patch(i, { checked: !b.checked })}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setDone(i, !done)}
               >
                 {b.checked ? "✓" : ""}
               </button>
@@ -733,7 +909,7 @@ export function BlockEditor({
 
             <div
               ref={(el) => setRef(b.id, el)}
-              className={`nb-line nb-line--${b.type}${b.type === "todo" && b.checked ? " nb-line--done" : ""}`}
+              className={`nb-line nb-line--${b.type}${done ? " nb-line--done" : ""}`}
               contentEditable
               suppressContentEditableWarning
               spellCheck
@@ -745,17 +921,48 @@ export function BlockEditor({
               onBlur={() => { if (slash?.id === b.id) setSlash(null); }}
             />
 
-            {isList && (canSub(i) || depth > 0) && (
+            {/* One quiet fact after the words: when it was finished, or
+                how far along the points under it are. */}
+            {doneOn ? (
+              <span className="nb-note">
+                done {doneOn === "Today" || doneOn === "Yesterday" ? doneOn.toLowerCase() : doneOn}
+              </span>
+            ) : kidsDone > 0 && !finished && (
+              <span className="nb-note" title={`${kidsDone} of the ${kids} under this are done`}>
+                {kidsDone}/{kids} done
+              </span>
+            )}
+
+            {isList && (
               <div className="nb-subtools">
+                {(done || b.text.trim() !== "") && (
+                  <SubButton
+                    kind={done ? "undo" : "done"}
+                    onPress={() => setDone(i, !done)}
+                    title={done
+                      ? "Open it again, back where it was"
+                      : "Done: it goes to the top of this list (Ctrl + Enter)"}
+                  >
+                    {done ? "↺ Not done" : "✓ Done"}
+                  </SubButton>
+                )}
                 {canSub(i) && (
-                  <SubButton onPress={() => addSub(i)} title="Write a point under this one (Tab key)">
+                  <SubButton onPress={() => addSub(i)} title="Write a point under this one">
                     + Sub-point
                   </SubButton>
                 )}
-                {depth > 0 && (
-                  <SubButton onPress={() => stepOut(i)} title="Move this line back out (Shift + Tab)">
-                    ← Back
-                  </SubButton>
+                {/* A pair that keeps its shape: the side that cannot
+                    move greys out, so the other never jumps under the
+                    pointer. */}
+                {(canIn || canOut) && (
+                  <span className="nb-subpair">
+                    <SubButton off={!canOut} onPress={() => back(i)} title="Move this line back, to the left (Shift + Tab)">
+                      ← Back
+                    </SubButton>
+                    <SubButton off={!canIn} onPress={() => forward(i)} title="Move this line in, to the right (Tab)">
+                      Forward →
+                    </SubButton>
+                  </span>
                 )}
               </div>
             )}
@@ -795,7 +1002,7 @@ export function BlockEditor({
         className="nb-tail"
         onClick={() => {
           const last = blocks[blocks.length - 1];
-          if (last && last.type !== "divider" && last.text === "") {
+          if (last && last.type !== "divider" && last.text === "" && !hidden(blocks.length - 1)) {
             focusWanted.current = { id: last.id, at: "end" };
             setBlocks(blocks.slice());
             return;
@@ -807,6 +1014,7 @@ export function BlockEditor({
         }}
       />
     </div>
+    </>
   );
 }
 
@@ -814,20 +1022,25 @@ export function BlockEditor({
  *  phone's keyboard stays up. The click branch is for a screen reader,
  *  which presses without a mouse (detail 0). */
 function SubButton({
-  onPress, title, children,
+  onPress, title, children, kind, off = false,
 }: {
   onPress: () => void;
   title: string;
   children: React.ReactNode;
+  kind?: "done" | "undo";
+  /** Greyed, not disabled: a disabled button lets the press through to
+   *  the page, which takes the caret away and the buttons with it. */
+  off?: boolean;
 }) {
   return (
     <button
       type="button"
       tabIndex={-1}
-      className="nb-subbtn"
+      className={`nb-subbtn${kind ? ` nb-subbtn--${kind}` : ""}`}
       title={title}
-      onMouseDown={(e) => { e.preventDefault(); if (e.button === 0) onPress(); }}
-      onClick={(e) => { if (e.detail === 0) onPress(); }}
+      aria-disabled={off || undefined}
+      onMouseDown={(e) => { e.preventDefault(); if (e.button === 0 && !off) onPress(); }}
+      onClick={(e) => { if (e.detail === 0 && !off) onPress(); }}
     >
       {children}
     </button>

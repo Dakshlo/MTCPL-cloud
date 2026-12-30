@@ -159,7 +159,9 @@ export function NotesClient({
     const now = Date.now();
     const sameShape =
       prev.blocks.length === blocks.length &&
-      prev.blocks.every((b, i) => b.id === blocks[i].id && b.type === blocks[i].type);
+      prev.blocks.every((b, i) =>
+        b.id === blocks[i].id && b.type === blocks[i].type &&
+        !!b.checked === !!blocks[i].checked && (b.indent ?? 0) === (blocks[i].indent ?? 0));
     if (!sameShape || now - h.at > COALESCE_MS) {
       h.past.push(prev);
       if (h.past.length > HISTORY_DEPTH) h.past.shift();
@@ -778,7 +780,13 @@ export function NotesClient({
                 put the ONLY visible way to add anything inside the
                 page you happened to be on. Pages are made in the tree,
                 where you can see where they are going. */}
-            <BlockEditor blocks={blocks} setBlocks={setBlocks} onDirty={markDirty} />
+            <BlockEditor
+              blocks={blocks}
+              setBlocks={setBlocks}
+              onDirty={markDirty}
+              hideDone={prefs.hideDone}
+              setHideDone={(v) => void setPref({ hideDone: v })}
+            />
           </div>
         )}
       </main>

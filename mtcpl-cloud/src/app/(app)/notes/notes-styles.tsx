@@ -189,6 +189,8 @@ export function NotesStyles() {
   font: inherit; font-size: 38px; font-weight: 800; letter-spacing: -0.9px;
   line-height: 1.2; color: var(--text); padding: 3px 0;
 }
+/* Dark mode gives every input a surface; the title is not a box. */
+[data-theme="dark"] .nb-title { background: none; }
 .nb-title::placeholder { color: color-mix(in srgb, var(--muted) 45%, transparent); }
 
 /* ── Blocks ────────────────────────────────────────────────────── */
@@ -249,12 +251,91 @@ export function NotesStyles() {
   width: auto; min-width: 18px; text-align: right;
 }
 
-/* "+ Sub-point" and "← Back", beside the words of the line being
-   written. Only that line shows them. */
-.nb-row--list { cursor: text; }
-.nb-row--list .nb-line { flex: 0 1 auto; min-width: 3.5em; }
-.nb-subtools { display: none; flex: 0 0 auto; gap: 6px; padding: 4px 0 0 8px; }
+/* A list line is as wide as its words, so its buttons sit beside them.
+   The gutter on the right is where "Done" goes when the pointer is on
+   a line whose words fill the page: the button's own width is taken
+   back with a negative margin, so pointing at a line never re-wraps
+   it. When the line is being written in and the buttons do not fit,
+   they go underneath and the words keep their width. */
+.nb-row--list {
+  --side: 0px; --gutter: 88px;
+  cursor: text; flex-wrap: wrap; padding: 1px var(--gutter) 1px 4px;
+  border-radius: 8px;
+}
+.nb-row--note { --side: 112px; }
+.nb-row--list .nb-line {
+  flex: 0 1 auto; min-width: 3.5em; max-width: calc(100% - 3em - var(--side));
+}
+.nb-row--list:not([data-indent]) { margin-top: 5px; }
+/* A point with points under it is a heading of a kind. */
+.nb-row--head .nb-line { font-weight: 650; }
+
+/* The line down the side that says which point these belong to. One
+   for each level, drawn in the space the line is pushed in by. */
+.nb-row--list[data-indent]::before {
+  content: ""; position: absolute; top: -1px; bottom: -1px;
+  left: calc(-1 * var(--deep) + 13px); width: calc(var(--deep) - 13px);
+  background: repeating-linear-gradient(to right,
+    color-mix(in srgb, var(--muted) 26%, transparent) 0 1px, transparent 1px 26px);
+  pointer-events: none;
+}
+
+/* ── Done ── */
+.nb-row--done {
+  background: color-mix(in srgb, #16a34a 11%, transparent);
+}
+.nb-row--done .nb-line { text-decoration-color: color-mix(in srgb, #16a34a 70%, transparent); }
+/* Under a done point: quiet, but not struck out. Nobody said these
+   were finished one by one. */
+.nb-row--under .nb-line, .nb-row--under .nb-marker { opacity: 0.55; }
+.nb-row--done.nb-row--head .nb-line { font-weight: inherit; }
+.nb-tick {
+  flex: 0 0 auto; width: 18px; height: 18px; margin-top: 7px; padding: 0;
+  border: none; border-radius: 50%; background: #15803d; color: #fff;
+  font-size: 11px; font-weight: 900; line-height: 1; cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+}
+.nb-tick:hover { background: #166534; }
+.nb-note {
+  flex: 0 0 auto; align-self: flex-start; margin: 7px 0 0 4px; white-space: nowrap;
+  font-family: system-ui, -apple-system, sans-serif; font-size: 11.5px;
+  font-weight: 650; line-height: 1.5; color: #15803d; user-select: none;
+}
+[data-theme="dark"] .nb-note { color: #4ade80; }
+
+/* How much of the page is finished. */
+.nb-prog {
+  display: flex; align-items: center; gap: 10px; margin: 2px 0 12px;
+  font-size: 12px; font-weight: 700; color: var(--muted);
+}
+.nb-prog-bar {
+  flex: 0 1 150px; height: 6px; border-radius: 99px; overflow: hidden;
+  background: color-mix(in srgb, var(--muted) 20%, transparent);
+}
+.nb-prog-bar i {
+  display: block; height: 100%; border-radius: 99px; background: #16a34a;
+  transition: width .3s ease;
+}
+.nb-prog-n { white-space: nowrap; }
+.nb-prog-btn {
+  border: 1px solid var(--border); border-radius: 7px; background: var(--surface);
+  padding: 3px 10px; cursor: pointer; color: var(--muted);
+  font: inherit; font-size: 12px; font-weight: 700;
+}
+.nb-prog-btn:hover { border-color: var(--gold); color: var(--text); }
+
+/* ── The buttons beside the line being written ── */
+.nb-subtools {
+  display: none; flex: 0 0 auto; gap: 6px; padding: 3px 0 0 8px;
+  margin-right: calc(-1 * var(--gutter));
+}
 .nb-row--list:focus-within .nb-subtools { display: flex; }
+/* Pointing at a line shows Done and nothing else: the one thing worth
+   doing to a line without going into it. */
+@media (hover: hover) and (min-width: 861px) {
+  .nb-row--list:hover .nb-subtools { display: flex; }
+  .nb-row--list:not(:focus-within) .nb-subbtn:not(.nb-subbtn--done):not(.nb-subbtn--undo) { display: none; }
+}
 .nb-subbtn {
   border: 1px solid var(--border); border-radius: 7px; background: var(--surface);
   padding: 3px 9px; cursor: pointer; white-space: nowrap; color: var(--muted);
@@ -262,13 +343,28 @@ export function NotesStyles() {
   font-weight: 700; line-height: 1.4;
 }
 .nb-subbtn:hover { border-color: var(--gold); color: var(--text); }
+.nb-subbtn--done {
+  color: #15803d; border-color: color-mix(in srgb, #16a34a 45%, var(--border));
+}
+.nb-subbtn--done:hover { background: #15803d; border-color: #15803d; color: #fff; }
+[data-theme="dark"] .nb-subbtn--done { color: #4ade80; }
+[data-theme="dark"] .nb-subbtn--done:hover { color: #fff; }
+.nb-subpair { display: inline-flex; }
+.nb-subpair .nb-subbtn:first-child { border-radius: 7px 0 0 7px; }
+.nb-subpair .nb-subbtn:last-child { border-radius: 0 7px 7px 0; margin-left: -1px; }
+.nb-subpair .nb-subbtn:hover { position: relative; }
+.nb-subbtn[aria-disabled="true"] {
+  cursor: default; color: color-mix(in srgb, var(--muted) 45%, transparent);
+  border-color: var(--border);
+}
 /* Narrow screens: under the words, or a long line would be squeezed
    into half its width the moment it was tapped. */
 @media (max-width: 860px) {
-  .nb-row--list:focus-within { flex-wrap: wrap; }
-  .nb-row--list:focus-within .nb-line { flex: 1 1 calc(100% - 4em); }
-  .nb-row--list .nb-subtools { flex-basis: 100%; padding: 0 0 6px 25px; }
-  .nb-subbtn { padding: 7px 13px; font-size: 13px; }
+  .nb-row--list { --gutter: 4px; }
+  .nb-row--list .nb-subtools {
+    flex: 1 0 100%; flex-wrap: wrap; margin-right: 0; padding: 2px 0 7px 25px;
+  }
+  .nb-subbtn { padding: 7px 12px; font-size: 13px; }
 }
 
 .nb-check {

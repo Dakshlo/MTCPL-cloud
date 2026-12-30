@@ -22,8 +22,14 @@ export type Block = {
   type: BlockType;
   /** PLAIN TEXT. Never HTML — see the migration's note on why. */
   text: string;
-  /** todo only. */
+  /** Done. Any list line: number, bullet or to-do. */
   checked?: boolean;
+  /** When it was marked done, ISO UTC. Lines ticked before Dec 2026
+   *  have no date, and say nothing rather than guess one. */
+  doneAt?: string;
+  /** The id of the point it sat under before Done took it to the top,
+   *  "" if it was first. How "Not done" puts it back. */
+  backTo?: string;
   /**
    * remind only — when this line should ping, as ISO UTC.
    *
@@ -131,22 +137,277 @@ export function numberLabel(n: number, depth: number): string {
  *
  * A run restarts at a parent, so the i/ii/iii under item 3 starts at
  * i again under item 4. Walking backwards: lines deeper than this one
- * belong to a sub-run and are skipped; a line shallower than this one
- * is the parent and ends the run; anything that is not a numbered
- * line ends it too, so a paragraph between two lists starts the
- * second at 1.
+ * belong to a sub-run and are skipped, whatever kind they are (a
+ * bullet under point 1 must not make the next point 1 again); a line
+ * shallower than this one is the parent and ends the run; a line at
+ * this depth that is not numbered ends it too, so a paragraph between
+ * two lists starts the second at 1.
+ *
+ * Done lines wear a tick instead of a number and are not counted, so
+ * what is left to do always reads 1, 2, 3.
  */
 export function numberAt(blocks: Block[], i: number): number {
-  const d = indentOf(blocks[i]);
+  const d = depthOf(blocks[i]);
   let n = 1;
   for (let k = i - 1; k >= 0; k--) {
     const b = blocks[k];
-    if (b.type !== "number") break;
-    const dk = indentOf(b);
-    if (dk < d) break;
-    if (dk === d) n++;
+    const dk = depthOf(b);
+    if (dk > d) continue;
+    if (dk < d || b.type !== "number") break;
+    if (!isDone(b)) n++;
   }
   return n;
+}
+
+/* ── Lists: groups, moving, and Done ──────────────────────────────
+ *
+ * The body is a flat list with a depth on each line, so "a point and
+ * everything under it" is not a thing in the data; it is the line and
+ * the deeper lines that follow it. Every rule about moving a point
+ * lives here, in plain functions, so the editor cannot carry a line
+ * away and leave its sub-points behind under somebody else.
+ */
+
+/** The kinds that are a list, and so can be marked done. */
+export function isListType(t: BlockType): boolean {
+  return t === "bullet" || t === "number" || t === "todo";
+}
+
+/** A line's real depth: a kind that cannot carry one is at the margin. */
+export function depthOf(b: Block): number {
+  return canIndent(b.type) ? indentOf(b) : 0;
+}
+
+export function isDone(b: Block): boolean {
+  return isListType(b.type) && b.checked === true;
+}
+
+function atDepth(b: Block, d: number): Block {
+  return { ...b, indent: d > 0 ? d : undefined };
+}
+
+/** The line, open again, with nothing left over from being done. */
+export function notDone(b: Block): Block {
+  return {
+    ...b, checked: b.type === "todo" ? false : undefined,
+    doneAt: undefined, backTo: undefined,
+  };
+}
+
+/** Where line i's group ends: the first line after it and its sub-lines. */
+export function groupEnd(blocks: Block[], i: number): number {
+  const d = depthOf(blocks[i]);
+  let k = i + 1;
+  while (k < blocks.length && depthOf(blocks[k]) > d) k++;
+  return k;
+}
+
+/** Same list, same level: what he sees as one run of points. */
+function sameRun(b: Block | undefined, type: BlockType, d: number): boolean {
+  return !!b && b.type === type && depthOf(b) === d;
+}
+
+/** The first point of the run line i is in. */
+function runStart(blocks: Block[], i: number): number {
+  const d = depthOf(blocks[i]);
+  let start = i;
+  for (let k = i - 1; k >= 0; k--) {
+    if (depthOf(blocks[k]) > d) continue;
+    if (!sameRun(blocks[k], blocks[i].type, d)) break;
+    start = k;
+  }
+  return start;
+}
+
+/**
+ * Mark a point done, or open it again.
+ *
+ * Done: it goes to the top of its OWN level with its sub-points, and
+ * no further. "20000" under "pay salary" goes to the top there; it
+ * never leaves "pay salary".
+ *
+ * Open again: back to where it was. `backTo` remembers the point
+ * it sat under, because the commonest reason to press it is that Done
+ * was pressed on the wrong line, and a line that came back in a new
+ * place would have to be put right by hand. If that point has itself
+ * been done since, its own `backTo` is followed; failing all of that
+ * it goes just under the done ones.
+ */
+export function markDone(blocks: Block[], i: number, done: boolean, nowIso: string): Block[] {
+  const b = blocks[i];
+  if (!b || !isListType(b.type) || isDone(b) === done) return blocks;
+  const d = depthOf(b);
+  const end = groupEnd(blocks, i);
+  const start = runStart(blocks, i);
+  const kids = blocks.slice(i + 1, end);
+  const rest = [...blocks.slice(0, i), ...blocks.slice(end)];
+
+  if (done) {
+    let backTo = "";
+    for (let k = start; k < i; k = groupEnd(blocks, k)) {
+      if (!isDone(blocks[k])) backTo = blocks[k].id;
+    }
+    // Points that were between that one and this, and are done and
+    // gone to the top already: it sat under the last of THEM, or two
+    // neighbours opened again would come back the wrong way round.
+    const away = new Map<string, string>();
+    for (let k = start; sameRun(blocks[k], b.type, d); k = groupEnd(blocks, k)) {
+      const x = blocks[k];
+      if (isDone(x) && x.backTo !== undefined) away.set(x.backTo, x.id);
+    }
+    for (let next = away.get(backTo); next; next = away.get(backTo)) {
+      away.delete(backTo);
+      backTo = next;
+    }
+    rest.splice(start, 0, { ...b, checked: true, doneAt: nowIso, backTo }, ...kids);
+    return rest;
+  }
+
+  // The points left in this run, by id, and the end of the done ones.
+  const at = new Map<string, number>();
+  let under = start;
+  for (let k = start; sameRun(rest[k], b.type, d); k = groupEnd(rest, k)) {
+    at.set(rest[k].id, k);
+    if (isDone(rest[k])) under = groupEnd(rest, k);
+  }
+  const seen = new Set<string>();
+  for (let id = b.backTo; id && at.has(id) && !seen.has(id);) {
+    seen.add(id);
+    const k = at.get(id) as number;
+    if (!isDone(rest[k])) { under = groupEnd(rest, k); break; }
+    id = rest[k].backTo;
+  }
+  rest.splice(under, 0, notDone(b), ...kids);
+  return rest;
+}
+
+/**
+ * One step to the right: under the point above it.
+ *
+ * Only where there IS a point above it at its own level, and never
+ * under one that is already done, which would file live work inside
+ * finished work. Its sub-points come along, so it is also refused when
+ * the deepest of them is as deep as a line may go.
+ */
+export function canMoveIn(blocks: Block[], i: number): boolean {
+  const b = blocks[i];
+  if (!b || !canIndent(b.type) || isDone(b)) return false;
+  const d = depthOf(b);
+  for (let k = i; k < groupEnd(blocks, i); k++) {
+    if (depthOf(blocks[k]) >= MAX_INDENT) return false;
+  }
+  for (let k = i - 1; k >= 0; k--) {
+    if (depthOf(blocks[k]) > d) continue;
+    return canIndent(blocks[k].type) && depthOf(blocks[k]) === d && !isDone(blocks[k]);
+  }
+  return false;
+}
+
+export function moveIn(blocks: Block[], i: number): Block[] {
+  if (!canMoveIn(blocks, i)) return blocks;
+  const end = groupEnd(blocks, i);
+  return blocks.map((b, k) => (k >= i && k < end ? atDepth(b, depthOf(b) + 1) : b));
+}
+
+/**
+ * One step back to the left: out from under its parent.
+ *
+ * It lands after everything else its parent holds. Left where it was,
+ * the points below it would silently become ITS sub-points, and a man
+ * who moved one line would have moved three.
+ */
+export function canMoveOut(blocks: Block[], i: number): boolean {
+  const b = blocks[i];
+  return !!b && !isDone(b) && depthOf(b) > 0;
+}
+
+export function moveOut(blocks: Block[], i: number): Block[] {
+  if (!canMoveOut(blocks, i)) return blocks;
+  const d = depthOf(blocks[i]);
+  const end = groupEnd(blocks, i);
+  let at = end;
+  while (at < blocks.length && depthOf(blocks[at]) >= d) at++;
+  // Out of a done point: below the done ones, not in among them.
+  while (at < blocks.length && depthOf(blocks[at]) === d - 1 && isDone(blocks[at])) {
+    at = groupEnd(blocks, at);
+  }
+  return [
+    ...blocks.slice(0, i),
+    ...blocks.slice(end, at),
+    ...blocks.slice(i, end).map((b) => atDepth(b, depthOf(b) - 1)),
+    ...blocks.slice(at),
+  ];
+}
+
+/** Where Enter puts the next point: past this one's sub-points, and
+ *  past the done ones when this one is done. */
+export function nextPointAt(blocks: Block[], i: number): number {
+  const b = blocks[i];
+  let at = groupEnd(blocks, i);
+  if (isDone(b)) {
+    while (sameRun(blocks[at], b.type, depthOf(b)) && isDone(blocks[at])) at = groupEnd(blocks, at);
+  }
+  return at;
+}
+
+export type LineState = {
+  /** Done itself, or sitting under a point that is. */
+  finished: boolean;
+  /** Points directly under it, and how many of those are done. */
+  kids: number;
+  kidsDone: number;
+};
+
+/** What every line needs to know about the lines around it. */
+export function lineStates(blocks: Block[]): LineState[] {
+  const out: LineState[] = [];
+  // The open chain of parents, outermost first.
+  const up: number[] = [];
+  blocks.forEach((b, i) => {
+    const d = depthOf(b);
+    while (up.length && depthOf(blocks[up[up.length - 1]]) >= d) up.pop();
+    const parent = up.length ? up[up.length - 1] : -1;
+    out.push({
+      finished: isDone(b) || (parent >= 0 && out[parent].finished),
+      kids: 0, kidsDone: 0,
+    });
+    if (parent >= 0 && isListType(b.type) && b.text.trim()) {
+      out[parent].kids++;
+      if (isDone(b)) out[parent].kidsDone++;
+    }
+    up.push(i);
+  });
+  return out;
+}
+
+/** "3 of 8 done", for the whole page. */
+export function progressOf(blocks: Block[], states = lineStates(blocks)): { all: number; done: number } {
+  let all = 0;
+  let done = 0;
+  blocks.forEach((b, i) => {
+    if (!isListType(b.type) || !b.text.trim()) return;
+    all++;
+    if (states[i].finished) done++;
+  });
+  return { all, done };
+}
+
+/**
+ * The done fields, read from something we did not write.
+ *
+ * Used on the way in AND on the way out: parseBlocks once knew fewer
+ * fields than the editor wrote, and the first autosave after opening a
+ * page wiped the ones it had dropped.
+ */
+export function readDone(type: BlockType, r: Record<string, unknown>): Partial<Block> {
+  if (!isListType(type)) return {};
+  if (r.checked !== true) return type === "todo" ? { checked: false } : {};
+  const at = typeof r.doneAt === "string" ? Date.parse(r.doneAt) : NaN;
+  return {
+    checked: true,
+    ...(Number.isFinite(at) ? { doneAt: new Date(at).toISOString() } : {}),
+    ...(typeof r.backTo === "string" ? { backTo: r.backTo.slice(0, 40) } : {}),
+  };
 }
 
 export type NoteRow = {
@@ -211,7 +472,7 @@ export function parseBlocks(raw: unknown): Block[] {
       ...(canIndent(type) && indentOf(r as Pick<Block, "indent">) > 0
         ? { indent: indentOf(r as Pick<Block, "indent">) }
         : {}),
-      ...(type === "todo" ? { checked: r.checked === true } : {}),
+      ...readDone(type, r),
       /**
        * A reminder line's clock has to come back too.
        *
@@ -240,14 +501,18 @@ export function parseBlocks(raw: unknown): Block[] {
   return out.length ? out : [newBlock()];
 }
 
-/** The first line with words in it — used for the tree's preview and
- *  for naming a note the person never titled. */
+/**
+ * The first line with words in it that is still to do: what a page's
+ * reminder quotes on WhatsApp.
+ *
+ * Done lines sit at the top of their list, so "the first line" on its
+ * own would remind him about the one thing he has finished. If all of
+ * it is done, the first line is still better than nothing.
+ */
 export function firstLine(blocks: Block[]): string {
-  for (const b of blocks) {
-    const t = b.text.trim();
-    if (t) return t;
-  }
-  return "";
+  const states = lineStates(blocks);
+  const open = blocks.find((b, i) => b.text.trim() && !states[i].finished);
+  return (open ?? blocks.find((b) => b.text.trim()))?.text.trim() ?? "";
 }
 
 /** Depth-first flatten of a parent→children map, for rendering the
@@ -309,9 +574,11 @@ export type NotePrefs = {
   size: NoteSize;
   /** Full width — let the writing run the whole way across. */
   wide: boolean;
+  /** Fold the done lines away. Off unless asked: he wants to SEE them. */
+  hideDone: boolean;
 };
 
-export const DEFAULT_PREFS: NotePrefs = { font: "sans", size: "m", wide: false };
+export const DEFAULT_PREFS: NotePrefs = { font: "sans", size: "m", wide: false, hideDone: false };
 
 /**
  * Read stored preferences, keeping only values we recognise.
@@ -326,7 +593,7 @@ export function parsePrefs(raw: unknown): NotePrefs {
   const o = (raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
   const font = NOTE_FONTS.includes(o.font as NoteFont) ? (o.font as NoteFont) : DEFAULT_PREFS.font;
   const size = NOTE_SIZES.includes(o.size as NoteSize) ? (o.size as NoteSize) : DEFAULT_PREFS.size;
-  return { font, size, wide: o.wide === true };
+  return { font, size, wide: o.wide === true, hideDone: o.hideDone === true };
 }
 
 /* ── Reminders ────────────────────────────────────────────────────
