@@ -3,9 +3,10 @@
 /**
  * The employee's photo and ID card.
  *
- * The card is DRAWN, on a canvas, and that one drawing is what is shown,
- * downloaded and printed, so the three cannot differ. 54 × 86 mm, the size
- * of a bank card stood upright, at 600 dots an inch.
+ * The card is DRAWN, on a canvas, by the same lines of code for the screen
+ * and for the file, so the two cannot differ. 54 × 86 mm, the size of a bank
+ * card stood upright: in the file at 600 dots an inch, on the screen at the
+ * screen's own size, because small letters shrunk from print size look torn.
  *
  * On it: what somebody holding the card needs. Not on it: Aadhaar, bank or
  * salary, because a card gets lost. The QR holds only a random address
@@ -14,20 +15,21 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Mukta } from "next/font/google";
+import { Marcellus, Poppins } from "next/font/google";
 import { btnGhost, btnPrimary } from "./salary-client";
 import { dayLong } from "./salary-format";
 import { saveEmployeePhotoAction } from "./actions";
 import { Veil } from "./_ui/salary-parts";
 import type { SalaryEmployee } from "./salary-types";
 
-/** The same letters on every computer, and it has Hindi. */
-const mukta = Mukta({ subsets: ["latin", "devanagari"], weight: ["500", "700", "800"], display: "swap", preload: false });
+/** The same letters on every computer. Poppins has Hindi; Marcellus, cut like an inscription, is for the company's name. */
+const poppins = Poppins({ subsets: ["latin", "devanagari"], weight: ["500", "600", "700"], display: "swap", preload: false });
+const marcellus = Marcellus({ subsets: ["latin"], weight: "400", display: "swap", preload: false });
 
 export type Qr = { size: number; bits: string };
 
 const COMPANY = {
-  name: ["Mateshwari Temple", "Construction Pvt. Ltd."],
+  name: "Mateshwari Temple Construction Pvt. Ltd.",
   address: ["G-109, RIICO Industrial Area, Sirohi Road,", "Pindwara, Dist. Sirohi, Rajasthan"],
   contact: "759 759 1188   |   temple@mtcpl.co",
 };
@@ -35,12 +37,17 @@ const COMPANY = {
 /* ── The drawing ───────────────────────────────────────────────────── */
 
 // Tenths of a millimetre.
-const W = 540, H = 860;
-const SCALE = 600 / 254;
-const BROWN = "#2a2013", CREAM = "#fbf7ef", GOLD = "#c9973a", PALE = "#ecd295", INK = "#2d2410", SOFT = "#7a6a52";
+const W = 540, H = 860, EDGE = 40;
+const PRINT = 600 / 254;
+const DARK = "#241a11", CREAM = "#fcf8f0", COPPER = "#c48f58", DEEP = "#8a5c31", PALE = "#eecfa6", INK = "#2a1f14", SOFT = "#77664f", RULE = "#e7dcca";
+
+/** One petal of the flower in the logo, traced from it, pointing up from the flower's middle. Drawn, not a picture, so it prints sharp at any size. */
+const PETAL = "M5 -2489l18 44 37 70 12 20 43 52 60 52 50 38 170 115 50 39 83 84 40 60 19 40 10 30 11 40 10 70 0 50-10 80-10 40-19 60-31 70-60 100-30 40-54 60-3-10 10-30 86-230 22-80 9-50 4-60-4-60-21-80-50-80-66-70-76-62-210-145-60-51-40-42-10-2-30 34-70 60-210 145-50 39-50 46-43 48-50 80-10 30-12 60-2 70 5 50 9 50 20 70 94 250 3 10-4 8-53-58-30-40-39-60-41-80-19-50-21-80-10-70 0-70 11-70 19-60 31-60 28-40 94-93 80-60 130-84 40-29 38-34 65-70 40-60 37-77zM15 -1884l43 69 50 100 49 120 41 130 20 100 2 90-2 20-10 40-19 40-24 25-30 19-60 20-40 7-30-93-10 12-39 80-11 3-40-12-40-18-30-22-20-21-24-40-9-50 0-40 8-90 11-60 20-80 24-67 38-93 40-80 62-108 6 8-3 70-22 80-55 140-20 60-19 100-2 40 2 30 13 40 20 28 20 17 50 18 40 2 20-3 30-10 30-20 23-32 11-40 1-60-12-80-20-70-57-140-19-60-12-70 0-40zM195 -1118l3 3-25 50-31 80-30 130-20 170-4 110-3 10-7 130-8 70-22 120-10 40-3 6-10 4 0 10 0-100-3-20 0-760 13-10 90-18 60-24zM-5 -1442l30 3 20 9 24 25 10 20 1 10-1 30-14 27-30 27-30 6-40-6-18-14-15-20-10-30 2-30 15-30 26-20zM-195 -1120l70 27 90 18 10 3 3 7 0 110-3 20 3 20 0 540-8 150-5 8-12-38-21-100-10-80-4-80-6-60-4-110-3-10-7-100-10-70-29-120-32-80-27-50z";
+const PETAL_REACH = 2490;
 
 type Ctx = CanvasRenderingContext2D;
 type Art = { logo: HTMLImageElement | null; photo: HTMLImageElement | null };
+type Weight = 500 | 600 | 700;
 
 function load(src: string, cors = false): Promise<HTMLImageElement | null> {
   return new Promise((done) => {
@@ -52,10 +59,11 @@ function load(src: string, cors = false): Promise<HTMLImageElement | null> {
   });
 }
 
-const font = (weight: 500 | 700 | 800, size: number) => `${weight} ${size}px ${mukta.style.fontFamily}, sans-serif`;
+const font = (weight: Weight, size: number) => `${weight} ${size}px ${poppins.style.fontFamily}, sans-serif`;
+const engraved = (size: number) => `400 ${size}px ${marcellus.style.fontFamily}, serif`;
 
 /** Words onto at most `most` lines, letters made smaller until they fit. */
-function fit(c: Ctx, text: string, weight: 500 | 700 | 800, size: number, width: number, most: number): { size: number; lines: string[] } {
+function fit(c: Ctx, text: string, weight: Weight, size: number, width: number, most: number): { size: number; lines: string[] } {
   for (let s = size; ; s -= 1) {
     c.font = font(weight, s);
     const lines: string[] = [];
@@ -68,31 +76,54 @@ function fit(c: Ctx, text: string, weight: 500 | 700 | 800, size: number, width:
   }
 }
 
-/** A cusped temple arch, the frame round the photo. */
-function arch(c: Ctx, x: number, y: number, w: number, h: number) {
-  const cx = x + w / 2, spring = y + h * 0.4, rx = w / 2, ry = h * 0.4;
-  const at = (deg: number, k = 1) => [cx + Math.cos((deg * Math.PI) / 180) * rx * k, spring - Math.sin((deg * Math.PI) / 180) * ry * k] as const;
-  const cusps = [180, 148, 114, 66, 32, 0];
+/** Spaced-out capitals, in the font already set. Hindi letters join up, so they are never pulled apart. */
+function spaced(c: Ctx, text: string, x: number, y: number, gap: number, width: number, centre = false) {
+  const each = [...text].map((ch) => c.measureText(ch).width + gap);
+  const whole = each.reduce((a, b) => a + b, 0) - gap;
+  c.textAlign = centre ? "center" : "left";
+  if (whole > width || !/^[\x20-\x7e]*$/.test(text)) { c.fillText(text, x, y, width); return; }
+  c.textAlign = "left";
+  let at = centre ? x - whole / 2 : x;
+  [...text].forEach((ch, i) => { c.fillText(ch, at, y); at += each[i]; });
+}
+
+/** The logo's metal: light in the middle, darker to both ends. */
+function metal(c: Ctx, x0: number, y0: number, x1: number, y1: number) {
+  const g = c.createLinearGradient(x0, y0, x1, y1);
+  g.addColorStop(0, "#9a6b3f"); g.addColorStop(0.45, "#edbd85"); g.addColorStop(1, "#a8774a");
+  return g;
+}
+
+function box(c: Ctx, x: number, y: number, w: number, h: number, r: number) {
   c.beginPath();
-  c.moveTo(x, y + h);
-  c.lineTo(x, spring);
-  for (let i = 1; i < cusps.length; i++) {
-    const to = at(cusps[i], i === cusps.length - 1 ? 1 : 0.95);
-    if (i === 3) {
-      // The middle one comes to a point.
-      c.quadraticCurveTo(...at(104, 1.1), cx, y - ry * 0.09);
-      c.quadraticCurveTo(...at(76, 1.1), ...to);
-    } else c.quadraticCurveTo(...at((cusps[i - 1] + cusps[i]) / 2, 1.13), ...to);
-  }
-  c.lineTo(x + w, y + h);
+  c.moveTo(x + r, y);
+  c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r);
+  c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r);
   c.closePath();
 }
 
-function start(canvas: HTMLCanvasElement): Ctx {
-  canvas.width = Math.round(W * SCALE);
-  canvas.height = Math.round(H * SCALE);
+/** The whole flower, cut off by the card's right edge into the half the logo has. */
+function flower(c: Ctx, y: number, r: number, bottom: number, alpha: number) {
+  const petal = new Path2D(PETAL);
+  c.save();
+  c.beginPath(); c.rect(0, 0, W, bottom); c.clip();
+  c.globalAlpha = alpha;
+  c.translate(W + 6, y);
+  c.scale(r / PETAL_REACH, r / PETAL_REACH);
+  for (let i = 0; i < 8; i++) {
+    c.fillStyle = metal(c, 0, 0, 0, -PETAL_REACH);
+    c.fill(petal, "evenodd");
+    c.rotate(Math.PI / 4);
+  }
+  c.beginPath(); c.arc(0, 0, 140, 0, Math.PI * 2); c.fillStyle = COPPER; c.fill();
+  c.restore();
+}
+
+function start(canvas: HTMLCanvasElement, scale: number): Ctx {
+  canvas.width = Math.round(W * scale);
+  canvas.height = Math.round(H * scale);
   const c = canvas.getContext("2d")!;
-  c.scale(SCALE, SCALE);
+  c.scale(scale, scale);
   c.imageSmoothingQuality = "high";
   c.textBaseline = "alphabetic";
   c.fillStyle = CREAM;
@@ -100,109 +131,119 @@ function start(canvas: HTMLCanvasElement): Ctx {
   return c;
 }
 
-function drawFront(canvas: HTMLCanvasElement, e: SalaryEmployee, art: Art) {
-  const c = start(canvas);
-  c.fillStyle = BROWN;
-  c.fillRect(0, 0, W, 352);
-  c.fillStyle = GOLD;
-  c.fillRect(0, 352, W, 5);
+function drawFront(canvas: HTMLCanvasElement, scale: number, e: SalaryEmployee, art: Art) {
+  const c = start(canvas, scale);
+  const split = 452;
+  const night = c.createLinearGradient(0, 0, W * 0.4, split);
+  night.addColorStop(0, "#34261a"); night.addColorStop(1, "#1c130b");
+  c.fillStyle = night;
+  c.fillRect(0, 0, W, split);
+  flower(c, 286, 236, split, 0.62);
+  c.fillStyle = metal(c, 0, 0, W, 0);
+  c.fillRect(0, split, W, 6);
+  if (art.logo) { const w = 236; c.drawImage(art.logo, 34, 32, w, (w * art.logo.height) / art.logo.width); }
 
-  if (art.logo) { const w = 212, h = (w * art.logo.height) / art.logo.width; c.drawImage(art.logo, (W - w) / 2, 28, w, h); }
-  c.textAlign = "center";
-  c.fillStyle = PALE;
-  c.font = font(700, 24);
-  c.fillText(COMPANY.name.join(" "), W / 2, 157, W - 40);
-
-  const pw = 236, ph = 296, px = (W - pw) / 2, py = 206;
-  arch(c, px - 13, py - 15, pw + 26, ph + 28);
-  c.fillStyle = GOLD; c.fill();
-  arch(c, px - 7, py - 8, pw + 14, ph + 15);
-  c.fillStyle = CREAM; c.fill();
+  // Four to five, the shape the photo is saved in.
+  const pw = 260, ph = 325, px = 44, py = 174;
   c.save();
-  arch(c, px, py, pw, ph);
+  // A shadow is measured in dots, not in the card's units.
+  c.shadowColor = "rgba(20,12,5,.38)"; c.shadowBlur = 24 * scale; c.shadowOffsetY = 8 * scale;
+  c.fillStyle = CREAM; box(c, px - 9, py - 9, pw + 18, ph + 18, 20); c.fill();
+  c.restore();
+  c.save();
+  box(c, px, py, pw, ph, 13);
   c.clip();
   if (art.photo) {
-    const k = Math.max(pw / art.photo.width, (ph + 12) / art.photo.height);
-    const w = art.photo.width * k, h = art.photo.height * k;
-    c.drawImage(art.photo, W / 2 - w / 2, py - 12, w, h);
+    const k = Math.max(pw / art.photo.width, ph / art.photo.height);
+    c.drawImage(art.photo, px + (pw - art.photo.width * k) / 2, py, art.photo.width * k, art.photo.height * k);
   } else {
-    c.fillStyle = "#e9e0cf"; c.fillRect(px, py - 20, pw, ph + 20);
-    c.fillStyle = "#c9b999";
-    c.beginPath(); c.arc(W / 2, py + 138, 47, 0, Math.PI * 2); c.fill();
-    c.beginPath(); c.ellipse(W / 2, py + ph + 16, 92, 98, 0, Math.PI, 0); c.fill();
+    const g = c.createLinearGradient(0, py, 0, py + ph);
+    g.addColorStop(0, "#efe7da"); g.addColorStop(1, "#ddd0bb");
+    c.fillStyle = g; c.fillRect(px, py, pw, ph);
+    c.fillStyle = "#bfae92";
+    c.beginPath(); c.ellipse(px + pw / 2, py + ph * 0.41, pw * 0.17, ph * 0.165, 0, 0, Math.PI * 2); c.fill();
+    c.beginPath(); c.ellipse(px + pw / 2, py + ph * 1.04, pw * 0.36, ph * 0.36, 0, Math.PI, 0); c.fill();
   }
   c.restore();
 
-  const name = fit(c, e.name.toUpperCase(), 800, 42, W - 64, 2);
-  const step = name.size * 1.08;
-  let y = name.lines.length === 2 ? 566 : 584;
+  const name = fit(c, e.name.toUpperCase(), 700, 42, W - EDGE * 2, 2);
+  let y = name.lines.length === 2 ? 567 : 580;
+  c.textAlign = "left";
   c.fillStyle = INK;
-  c.font = font(800, name.size);
-  for (const l of name.lines) { c.fillText(l, W / 2, y); y += step; }
-  y += name.lines.length === 2 ? -4 : 2;
+  for (const l of name.lines) { c.fillText(l, EDGE - 2, y); y += name.size * 1.12; }
   if (e.designation) {
-    const d = fit(c, e.designation.toUpperCase(), 700, 27, W - 64, 1);
-    c.fillStyle = "#96691a"; c.font = font(700, d.size); c.fillText(d.lines[0], W / 2, y); y += 36;
-  }
-  if (e.organization) {
-    const o = fit(c, e.organization, 500, 25, W - 64, 1);
-    c.fillStyle = SOFT; c.font = font(500, o.size); c.fillText(o.lines[0], W / 2, y);
+    c.fillStyle = DEEP; c.font = font(600, 23);
+    spaced(c, e.designation.toUpperCase(), EDGE, y - 6, 2.2, W - EDGE * 2);
   }
 
-  c.fillStyle = GOLD;
-  c.fillRect(0, 757, W, 5);
-  c.fillStyle = BROWN;
-  c.fillRect(0, 762, W, H - 762);
-  c.fillStyle = PALE;
-  c.font = font(800, 46);
-  c.fillText(`ID ${e.code}`, W / 2, 827);
+  c.fillStyle = RULE;
+  c.fillRect(EDGE, 685, W - EDGE * 2, 1.6);
+  c.fillStyle = SOFT; c.font = font(500, 18);
+  spaced(c, "ID NUMBER", EDGE, 718, 1.5, 220);
+  if (e.organization) spaced(c, "UNIT", 300, 718, 1.5, 200);
+  c.fillStyle = INK; c.textAlign = "left";
+  c.font = font(700, 42); c.fillText(e.code, EDGE - 3, 762);
+  if (e.organization) { const o = fit(c, e.organization, 600, 26, W - EDGE - 299, 1); c.fillText(o.lines[0], 299, 758); }
+
+  c.fillStyle = DARK;
+  c.fillRect(0, 790, W, H - 790);
+  c.fillStyle = PALE; c.font = engraved(20.5);
+  spaced(c, COMPANY.name.toUpperCase(), W / 2, 833, 0.4, W - 40, true);
 }
 
-function drawBack(canvas: HTMLCanvasElement, e: SalaryEmployee, qr: Qr) {
-  const c = start(canvas);
-  c.fillStyle = BROWN;
-  c.fillRect(0, 0, W, 30);
-  c.fillStyle = GOLD;
-  c.fillRect(0, 30, W, 5);
+function drawBack(canvas: HTMLCanvasElement, scale: number, e: SalaryEmployee, qr: Qr) {
+  const c = start(canvas, scale);
+  flower(c, 250, 330, 662, 0.12);
+  c.fillStyle = DARK;
+  c.fillRect(0, 0, W, 22);
+  c.fillStyle = metal(c, 0, 0, W, 0);
+  c.fillRect(0, 22, W, 5);
 
-  const rows = ([
-    ["Father / husband", e.fatherName], ["Phone", e.phone], ["Emergency phone", e.emergencyPhone], ["Blood group", e.bloodGroup], ["Joined on", dayLong(e.joinedOn)],
+  let y = 72;
+  const cell = ([label, value]: [string, string], x: number, width: number) => {
+    c.fillStyle = SOFT; c.font = font(500, 17.5);
+    spaced(c, label, x, y, 1.2, width);
+    const v = fit(c, value, 600, 27, width, 1);
+    c.fillStyle = INK; c.textAlign = "left"; c.font = font(600, v.size);
+    c.fillText(v.lines[0], x - 1, y + 34, width);
+  };
+  const rule = () => { c.fillStyle = RULE; c.fillRect(EDGE, y + 53, W - EDGE * 2, 1.6); y += 88; };
+  if (e.fatherName) { cell(["FATHER / HUSBAND", e.fatherName], EDGE, W - EDGE * 2); rule(); }
+  // The rest two to a line.
+  const rest = ([
+    ["PHONE", e.phone], ["EMERGENCY PHONE", e.emergencyPhone], ["BLOOD GROUP", e.bloodGroup], ["JOINED ON", dayLong(e.joinedOn)],
   ] as Array<[string, string | null]>).filter((r): r is [string, string] => !!r[1]);
-  let y = 86;
-  for (const [label, value] of rows) {
-    c.textAlign = "left";
-    c.fillStyle = SOFT; c.font = font(500, 23); c.fillText(label, 38, y);
-    const v = fit(c, value, 700, 26, 262, 2);
-    c.fillStyle = INK; c.font = font(700, v.size); v.lines.forEach((l, i) => c.fillText(l, 240, y + i * 27));
-    y += (v.lines.length - 1) * 27;
-    c.fillStyle = "#e6dcc8"; c.fillRect(38, y + 15, W - 76, 1.5);
-    y += 52;
+  for (let i = 0; i < rest.length; i += 2) {
+    cell(rest[i], EDGE, rest[i + 1] ? 236 : W - EDGE * 2);
+    if (rest[i + 1]) cell(rest[i + 1], 300, W - EDGE - 300);
+    rule();
   }
 
-  // Sits in the middle of whatever the details left free.
-  const q = 212, qx = 38, qy = Math.round((y - 20 + 640 - q) / 2);
-  const cell = q / qr.size;
-  c.fillStyle = "#fff"; c.fillRect(qx, qy, q, q);
-  c.strokeStyle = GOLD; c.lineWidth = 3; c.strokeRect(qx - 1.5, qy - 1.5, q + 3, q + 3);
-  const pad = 14, k = (q - pad * 2) / (cell * qr.size);
+  // As big as whatever the details left free allows, and in the middle of it.
+  const room = 646 - (y - 28), q = Math.min(274, room - 24), qx = EDGE, qy = y - 28 + (room - q) / 2;
+  c.fillStyle = "#fff"; box(c, qx, qy, q, q, 14); c.fill();
+  c.strokeStyle = COPPER; c.lineWidth = 2.5; c.stroke();
+  // Three squares of white all round, or some phones can't find it.
+  const dot = q / (qr.size + 6);
   c.fillStyle = "#000";
-  for (let i = 0; i < qr.bits.length; i++) if (qr.bits[i] === "1") c.fillRect(qx + pad + (i % qr.size) * cell * k, qy + pad + Math.floor(i / qr.size) * cell * k, cell * k + 0.25, cell * k + 0.25);
+  for (let i = 0; i < qr.bits.length; i++) if (qr.bits[i] === "1") c.fillRect(qx + ((i % qr.size) + 3) * dot, qy + (Math.floor(i / qr.size) + 3) * dot, dot + 0.25, dot + 0.25);
 
-  const sx = 290, sw = W - 38 - sx;
+  const sx = qx + q + 24, sw = W - EDGE - sx;
+  c.fillStyle = SOFT; c.font = font(500, 17.5); spaced(c, "SCAN TO CHECK", sx, qy + 20, 0.6, sw);
+  c.fillStyle = INK; c.textAlign = "left"; c.font = font(700, 34); c.fillText(e.code, sx - 1, qy + 58, sw);
+  c.fillStyle = "#a8977d"; c.fillRect(sx, qy + q - 32, sw, 1.8);
+  c.fillStyle = SOFT; c.font = font(500, 17.5); c.fillText("Authorised signature", sx, qy + q - 7, sw);
+
+  c.fillStyle = metal(c, 0, 0, W, 0);
+  c.fillRect(0, 662, W, 5);
+  c.fillStyle = DARK;
+  c.fillRect(0, 667, W, H - 667);
+  c.fillStyle = "#cdb08c"; c.font = font(500, 17.5); spaced(c, "IF FOUND, PLEASE RETURN TO", W / 2, 703, 1.4, W - 60, true);
   c.textAlign = "center";
-  c.fillStyle = INK; c.font = font(800, 34); c.fillText(`ID ${e.code}`, sx + sw / 2, qy + 40);
-  c.fillStyle = SOFT; c.fillRect(sx, qy + q - 34, sw, 2);
-  c.font = font(500, 21); c.fillText("Authorised signature", sx + sw / 2, qy + q - 8);
-
-  c.fillStyle = GOLD;
-  c.fillRect(0, 657, W, 5);
-  c.fillStyle = BROWN;
-  c.fillRect(0, 662, W, H - 662);
-  c.fillStyle = PALE; c.font = font(500, 21); c.fillText("If found, please return to", W / 2, 697);
-  c.fillStyle = "#fff"; c.font = font(700, 25); c.fillText(COMPANY.name.join(" "), W / 2, 731, W - 40);
-  c.fillStyle = "#e8dcc4"; c.font = font(500, 21);
-  COMPANY.address.forEach((l, i) => c.fillText(l, W / 2, 763 + i * 27, W - 40));
-  c.fillStyle = PALE; c.font = font(700, 23); c.fillText(COMPANY.contact, W / 2, 829, W - 40);
+  c.fillStyle = "#fff"; c.font = engraved(25); c.fillText(COMPANY.name, W / 2, 739, W - 50);
+  c.fillStyle = "#dccbb2"; c.font = font(500, 19.5);
+  COMPANY.address.forEach((l, i) => c.fillText(l, W / 2, 769 + i * 26, W - 50));
+  c.fillStyle = PALE; c.font = font(600, 21); c.fillText(COMPANY.contact, W / 2, 832, W - 50);
 }
 
 function save(blob: Blob, name: string) {
@@ -216,6 +257,7 @@ const png = (canvas: HTMLCanvasElement) => new Promise<Blob>((ok, no) => canvas.
 export function IdCard({ employee: e, photoUrl, qr, onDetails }: { employee: SalaryEmployee; photoUrl: string | null; qr: Qr; onDetails: () => void }) {
   const front = useRef<HTMLCanvasElement>(null);
   const back = useRef<HTMLCanvasElement>(null);
+  const art = useRef<Art>({ logo: null, photo: null });
   const [state, setState] = useState<"drawing" | "ready" | "nophoto">("drawing");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -225,29 +267,38 @@ export function IdCard({ employee: e, photoUrl, qr, onDetails }: { employee: Sal
     void (async () => {
       const [logo, photo] = await Promise.all([
         load("/logo-light.png"), photoUrl ? load(photoUrl, true) : null,
-        ...([500, 700, 800] as const).map((w) => document.fonts.load(font(w, 40), "Aक").catch(() => null)),
+        ...[...([500, 600, 700] as const).map((w) => font(w, 40)), engraved(40)].map((f) => document.fonts.load(f, "Aक").catch(() => null)),
       ] as [Promise<HTMLImageElement | null>, Promise<HTMLImageElement | null> | null]);
       if (gone || !front.current || !back.current) return;
-      drawFront(front.current, e, { logo, photo });
-      drawBack(back.current, e, qr);
+      art.current = { logo, photo };
+      // Shown 270 wide, half of W.
+      const scale = Math.max(2, window.devicePixelRatio || 1) / 2;
+      drawFront(front.current, scale, e, art.current);
+      drawBack(back.current, scale, e, qr);
       // A card without the face it should have must not be printed unnoticed.
       setState(photoUrl && !photo ? "nophoto" : "ready");
     })();
     return () => { gone = true; };
   }, [e, photoUrl, qr]);
 
-  const file = `${e.code} ${e.name.replace(/[^\p{L}\p{N} ]/gu, "").trim()}`;
+  const file = `${e.code} ${e.name.replace(/[^\p{L}\p{M}\p{N} ]/gu, "").trim()}`;
   const run = async (make: () => Promise<Blob>, ext: string) => {
     if (busy || state !== "ready") return;
     setBusy(true); setErr("");
     try { save(await make(), `${file}.${ext}`); } catch { setErr("It did not download. Try again."); }
     setBusy(false);
   };
+  const sides = () => {
+    const [a, b] = [document.createElement("canvas"), document.createElement("canvas")];
+    drawFront(a, PRINT, e, art.current);
+    drawBack(b, PRINT, e, qr);
+    return [a, b];
+  };
   const pdf = async () => {
     const { PDFDocument } = await import("pdf-lib");
     const doc = await PDFDocument.create();
     const pt = 72 / 254;
-    for (const side of [front.current!, back.current!]) {
+    for (const side of sides()) {
       const img = await doc.embedPng(await (await png(side)).arrayBuffer());
       doc.addPage([W * pt, H * pt]).drawImage(img, { x: 0, y: 0, width: W * pt, height: H * pt });
     }
@@ -256,12 +307,17 @@ export function IdCard({ employee: e, photoUrl, qr, onDetails }: { employee: Sal
   };
   const picture = async () => {
     const both = document.createElement("canvas");
-    const { width: w, height: h } = front.current!;
+    const cards = sides();
+    const { width: w, height: h } = cards[0];
     const m = Math.round(w * 0.06);
     both.width = w * 2 + m * 3; both.height = h + m * 2;
     const c = both.getContext("2d")!;
     c.fillStyle = "#fff"; c.fillRect(0, 0, both.width, both.height);
-    c.drawImage(front.current!, m, m); c.drawImage(back.current!, w + m * 2, m);
+    // Round corners here only: the PDF is cut to shape by the printer.
+    cards.forEach((side, i) => {
+      const x = m + i * (w + m);
+      c.save(); box(c, x, m, w, h, w * 0.055); c.clip(); c.drawImage(side, x, m); c.restore();
+    });
     return png(both);
   };
 
@@ -273,7 +329,7 @@ export function IdCard({ employee: e, photoUrl, qr, onDetails }: { employee: Sal
 .ic-box { margin-top: 18px; }
 .ic { display: flex; flex-wrap: wrap; align-items: center; gap: 22px 34px; }
 .ic-cards { display: flex; flex-wrap: wrap; gap: 20px; }
-.ic-cards canvas { display: block; width: 243px; height: 387px; border-radius: 13px; box-shadow: 0 1px 2px rgba(45,36,16,.2), 0 10px 26px rgba(45,36,16,.16); }
+.ic-cards canvas { display: block; width: 270px; height: 430px; border-radius: 15px; box-shadow: 0 1px 2px rgba(45,36,16,.2), 0 10px 26px rgba(45,36,16,.16); }
 [data-theme="dark"] .ic-cards canvas { outline: 1px solid rgba(201,151,58,.4); }
 .ic-side { flex: 1 1 260px; max-width: 400px; font-size: 13px; line-height: 1.55; color: var(--muted); }
 .ic-side b { display: block; font-size: 25px; font-weight: 800; letter-spacing: .01em; color: var(--text); }
