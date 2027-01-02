@@ -1,8 +1,10 @@
 "use client";
 
 /**
- * Cash given to one employee, as salary or as an advance. Opened from the
- * list, from their page, and from "Pay" on the ledger's Office card.
+ * Cash given to one employee. Opened from the list, from their page, and from
+ * "Pay" on the ledger's Office card, always for ONE thing: salary or an
+ * advance. It once had both with a switch between them; Daksh asked for the
+ * two to be kept apart, so whoever opens it says which.
  *
  * It asks the server how things stand each time it opens, so what it says is
  * left is never what was left when the page was loaded.
@@ -17,13 +19,14 @@ import { payeesAction, payInfoAction } from "./actions";
 import type { CashMonth, PayInfo } from "./types";
 
 export type Payee = { id: string; name: string; fatherName: string | null; organization: string | null; designation: string | null };
-export type PayStart = { kind?: "salary" | "advance"; month?: string; amount?: string; note?: string; /** Opened to cut the advance: fill in as much of it as the pay covers. */ cut?: boolean };
+export type PayKind = "salary" | "advance";
+export type PayStart = { kind: PayKind; month?: string; amount?: string; note?: string; /** Opened to cut the advance: fill in as much of it as the pay covers. */ cut?: boolean };
 
 const toNum = (v: string) => Math.round((Number(v.replace(/,/g, "")) || 0) * 100) / 100;
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
-export function PaySheet({ who, start = {}, boss, onPay, onClose }: {
-  who: Payee; start?: PayStart; boss: boolean; onPay: (fd: FormData) => void; onClose: () => void;
+export function PaySheet({ who, start, boss, onPay, onClose }: {
+  who: Payee; start: PayStart; boss: boolean; onPay: (fd: FormData) => void; onClose: () => void;
 }) {
   const [info, setInfo] = useState<PayInfo | null | "gone" | "error">(null);
   useEffect(() => {
@@ -32,11 +35,12 @@ export function PaySheet({ who, start = {}, boss, onPay, onClose }: {
     return () => { on = false; };
   }, [who.id]);
   const ready = info && typeof info === "object" ? info : null;
+  const doing = start.kind === "salary" ? "Pay salary" : "Give advance";
   return (
     <Veil>
       {ready ? <PayForm info={ready} start={start} boss={boss} onPay={onPay} onClose={onClose} /> : (
-        <div className="sl-sheet" style={{ width: "min(520px, 100%)" }} role="dialog" aria-modal="true" aria-label={`Pay ${who.name}`}>
-          <Who doing="Pay in cash" name={who.name} father={who.fatherName} facts={[who.organization, who.designation]} />
+        <div className="sl-sheet" style={{ width: "min(520px, 100%)" }} role="dialog" aria-modal="true" aria-label={`${doing}: ${who.name}`}>
+          <Who doing={`${doing}, in cash from Office`} name={who.name} father={who.fatherName} facts={[who.organization, who.designation]} />
           <div className="sl-sheet-body" style={{ minHeight: 260 }}>
             <p className="sl-found">{info === "error" ? "Could not load. Check the connection and open it again." : info === "gone" ? "This employee is no longer here." : "Checking what is left to pay…"}</p>
           </div>
@@ -50,7 +54,6 @@ export function PaySheet({ who, start = {}, boss, onPay, onClose }: {
 function PayForm({ info, start, boss, onPay, onClose }: { info: PayInfo; start: PayStart; boss: boolean; onPay: (fd: FormData) => void; onClose: () => void }) {
   const { who } = info;
   const daily = who.salaryType === "variable";
-  const [kind, setKind] = useState<"salary" | "advance">(start.kind ?? "salary");
   const [ym, setYm] = useState(info.months.some((m) => m.month === start.month) ? start.month! : info.start);
   const m = info.months.find((x) => x.month === ym)!;
   const [amount, setAmount] = useState(start.amount ?? "");
@@ -63,7 +66,8 @@ function PayForm({ info, start, boss, onPay, onClose }: { info: PayInfo; start: 
   const t = typed[ym] ?? {};
   const put = (x: { days?: string; cut?: string }) => setTyped((p) => ({ ...p, [ym]: { ...p[ym], ...x } }));
 
-  const salary = kind === "salary";
+  const salary = start.kind === "salary";
+  const doing = salary ? "Pay salary" : "Give advance";
   const open = m.state === "open";
   const askDays = m.mine && daily;
   const canCut = info.advanceOpen[ym] ?? 0;
@@ -82,7 +86,7 @@ function PayForm({ info, start, boss, onPay, onClose }: { info: PayInfo; start: 
   const n = toNum(amount);
   const changed = m.mine && ((askDays && !daysBad && daysN !== m.days) || cut !== m.advance);
   const bad = !salary ? ""
-    : !open ? (m.state === "sent" ? `${monthLabel(ym)} salary is already on its way through the bank. Choose another month, or give an advance.` : `${monthLabel(ym)} is already paid. Choose another month, or give an advance.`)
+    : !open ? (m.state === "sent" ? `${monthLabel(ym)} salary is already on its way through the bank. Choose another month.` : `${monthLabel(ym)} is already paid. Choose another month.`)
     : daysBad ? `${monthLabel(ym)} has ${max} days.`
     : askCut && (cut < 0 || cut > canCut) ? `Only ${inr(canCut)} of advance is left to cut.`
     : askCut && cut !== m.advance && !known ? "Enter the days first, then cut the advance."
@@ -95,7 +99,7 @@ function PayForm({ info, start, boss, onPay, onClose }: { info: PayInfo; start: 
 
   return (
     <form
-      className="sl-sheet" style={{ width: "min(520px, 100%)" }} role="dialog" aria-modal="true" aria-label={`Pay ${who.name}`} autoComplete="off"
+      className="sl-sheet" style={{ width: "min(520px, 100%)" }} role="dialog" aria-modal="true" aria-label={`${doing}: ${who.name}`} autoComplete="off"
       onSubmit={(ev) => {
         ev.preventDefault();
         if (!can) return;
@@ -105,16 +109,12 @@ function PayForm({ info, start, boss, onPay, onClose }: { info: PayInfo; start: 
         onPay(fd);
       }}
     >
-      <Who doing="Pay in cash, from Office" name={who.name} father={who.fatherName} facts={[who.organization, who.designation, `${inr(who.rate)} ${daily ? "per day" : "per month"}`]} />
+      <Who doing={`${doing}, in cash from Office`} name={who.name} father={who.fatherName} facts={[who.organization, who.designation, `${inr(who.rate)} ${daily ? "per day" : "per month"}`]} />
       <div className="sl-sheet-body">
         <input type="hidden" name="employee_id" value={who.id} />
-        <input type="hidden" name="kind" value={kind} />
+        <input type="hidden" name="kind" value={start.kind} />
         <input type="hidden" name="seen" value={info.seen} />
         <div className="sl-form">
-          <div className="sl-either wide" role="radiogroup" aria-label="What it is for">
-            <button type="button" role="radio" aria-checked={salary} onClick={() => setKind("salary")}><b>Salary</b>Counts as paid for a month</button>
-            <button type="button" role="radio" aria-checked={!salary} onClick={() => setKind("advance")}><b>Advance</b>{info.advanceDue > 0 ? `${inr(info.advanceDue)} still to be cut` : "Cut from a later salary"}</button>
-          </div>
           {salary && (
             <label className={askDays ? undefined : "wide"}>Month
               <select name="month" value={ym} onChange={(e) => setYm(e.target.value)}>
@@ -124,7 +124,7 @@ function PayForm({ info, start, boss, onPay, onClose }: { info: PayInfo; start: 
           )}
           {salary && askDays && <label>Days worked<input inputMode="decimal" value={days} disabled={!open} onChange={(e) => put({ days: e.target.value })} /></label>}
           {salary && askCut && open && <label className="wide">Advance to cut ₹ ({inr(canCut)} left)<input inputMode="decimal" value={t.cut ?? (m.advance ? String(m.advance) : "")} onChange={(e) => put({ cut: e.target.value })} /></label>}
-          <label className="wide">Cash given now ₹<input name="amount" className="sl-big" inputMode="decimal" autoFocus value={amount} onChange={(e) => setAmount(e.target.value)} /></label>
+          <label className="wide">{salary ? "Cash given now ₹" : "Advance given now ₹"}<input name="amount" className="sl-big" inputMode="decimal" autoFocus value={amount} onChange={(e) => setAmount(e.target.value)} /></label>
         </div>
         {salary && open && known && left > 0 && (
           <div className="sl-quick">{quick(`All that is left, ${inr(left)}`, left)}{left > 1 && quick(`Half, ${inr(Math.round(left / 2))}`, Math.round(left / 2))}</div>
@@ -144,7 +144,7 @@ function PayForm({ info, start, boss, onPay, onClose }: { info: PayInfo; start: 
             {m.state === "paid" && line("Paid by bank", m.bank, "− ")}
           </> : <>
             <div><span>Advance still to be cut</span><span>{inr(info.advanceDue)}</span></div>
-            <div><span>With this one</span><span>{inr(r2(info.advanceDue + n))}</span></div>
+            <div><span>After this one</span><span>{inr(r2(info.advanceDue + n))}</span></div>
           </>}
         </div>
       </div>
@@ -159,7 +159,7 @@ function PayForm({ info, start, boss, onPay, onClose }: { info: PayInfo; start: 
 
 /** On the ledger: whom to pay. Names come when it opens, because the ledger
  *  itself is read again every five seconds. */
-export function PayeePicker({ onPick, onClose }: { onPick: (p: Payee) => void; onClose: () => void }) {
+export function PayeePicker({ kind, onPick, onClose }: { kind: PayKind; onPick: (p: Payee) => void; onClose: () => void }) {
   const [all, setAll] = useState<Payee[] | null>(null);
   const [err, setErr] = useState(false);
   const [q, setQ] = useState("");
@@ -169,7 +169,7 @@ export function PayeePicker({ onPick, onClose }: { onPick: (p: Payee) => void; o
   return (
     <Veil onMouseDown={onClose}>
       <div className="sl-sheet" style={{ width: "min(520px, 100%)", height: "min(640px, calc(100vh - 32px))" }} role="dialog" aria-modal="true" aria-label="Which employee" onMouseDown={(e) => e.stopPropagation()}>
-        <header><h2>Which employee?</h2><p>Type a few letters of the name.</p></header>
+        <header><h2>{kind === "salary" ? "Pay salary to which employee?" : "Give an advance to which employee?"}</h2><p>Type a few letters of the name.</p></header>
         <div className="sl-sheet-body">
           <div className="sl-search" style={{ maxWidth: "none", marginBottom: 8 }}>
             <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search name, father, unit…" aria-label="Search an employee" onKeyDown={(e) => { if (e.key === "Enter" && hits.length === 1) onPick(hits[0]); }} />

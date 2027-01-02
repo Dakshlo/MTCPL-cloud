@@ -90,7 +90,7 @@ export function CashPersonView({ info, salaryMonths, advances, cash, events, pho
         <div className="sp-acts">
           {e.cashOnly && <button type="button" style={btnGhost} onClick={() => setEditing(true)}>Edit details</button>}
           <button type="button" style={btnGhost} onClick={() => setPaying({ kind: "advance" })}>Give advance</button>
-          <button type="button" style={btnPrimary} onClick={() => setPaying({})}>Pay salary</button>
+          <button type="button" style={btnPrimary} onClick={() => setPaying({ kind: "salary" })}>Pay salary</button>
           {e.cashOnly && (
             <RowMenu
               name={e.name}

@@ -70,7 +70,7 @@ export async function addLedgerEntryAction(formData: FormData): Promise<void> {
   const counterparty = txt(formData, "counterparty").trim();
   // An employee is paid through the Pay box, or the cash would be on the
   // ledger and not on their salary.
-  if (!counterparty || counterparty.toUpperCase() === "EMPLOYEE") {
+  if (!counterparty || /^EMPLOYEE\b/i.test(counterparty)) {
     redirect(`/x3k9q27z?toast=${encodeURIComponent("Choose who this is with")}`);
   }
   // Note is MANDATORY now (Naresh) — every entry must say what it's for.

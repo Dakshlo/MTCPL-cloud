@@ -22,7 +22,7 @@ import { NO_DESIG, NO_ORG } from "../../salary/_ui/salary-ui";
 import { Confirm, DaysInput, RailItem, Refusal, RowMenu, SalaryStyles, hold, keptView, leaveFor, useFreshOnReturn, useNoteView, useStay } from "../../salary/_ui/salary-parts";
 import { addToEmployeesAction, cashExtraAction, deleteCashEmployeeAction, payEmployeeAction, saveCashDaysAction, saveCashEmployeeAction, toggleCashEmployeeAction } from "./actions";
 import { CashEmployeeSheet } from "./cash-sheet";
-import { PaySheet, standingOf } from "./pay-sheet";
+import { PaySheet, standingOf, type PayStart } from "./pay-sheet";
 import type { CashPerson } from "./types";
 
 const HOME = "/x3k9q27z/employees";
@@ -41,8 +41,7 @@ export function CashView({ people, month, payMonths, organizations, designations
   const [q, setQ] = useState(() => keptView<string>("cash") ?? "");
   useNoteView("cash", q);
   const [sheet, setSheet] = useState<CashPerson | "new" | null>(null);
-  const [paying, setPaying] = useState<CashPerson | null>(null);
-  const [cutting, setCutting] = useState(false);
+  const [paying, setPaying] = useState<{ p: CashPerson; start: PayStart } | null>(null);
   const [asking, setAsking] = useState<{ what: "delete" | "bank"; p: CashPerson } | null>(null);
   const [busy, startBusy] = useTransition();
   const [busyLabel, setBusyLabel] = useState("");
@@ -119,6 +118,11 @@ export function CashView({ people, month, payMonths, organizations, designations
     router.push(`${HOME}/${p.id}`);
   };
 
+  /** The month on the screen, unless it can no longer be paid in cash: then
+   *  the box picks the month itself. */
+  const paySalary = (p: CashPerson, cut = false) =>
+    setPaying({ p, start: p.now.state === "open" && payable ? { kind: "salary", month, cut } : { kind: "salary" } });
+
   const row = (p: CashPerson, showJob: boolean) => {
     const { now: m } = p;
     const daily = p.salaryType === "variable";
@@ -136,7 +140,7 @@ export function CashView({ people, month, payMonths, organizations, designations
         <td className="sl-pay">
           {inr(p.rate)}<small>{daily ? "per day" : "per month"}</small>
           {p.advanceDue > (m.state === "open" ? m.advance : 0) && (typing && m.state === "open"
-            ? <button type="button" className="ce-do" onClick={() => { setCutting(true); setPaying(p); }}>Advance {inr(p.advanceDue)}<br />Cut from pay</button>
+            ? <button type="button" className="ce-do" onClick={() => paySalary(p, true)}>Advance {inr(p.advanceDue)}<br />Cut from pay</button>
             : <small className="sl-wait">Advance <span style={{ whiteSpace: "nowrap" }}>{inr(p.advanceDue)}</span></small>)}
         </td>
         <td>
@@ -156,17 +160,18 @@ export function CashView({ people, month, payMonths, organizations, designations
           </>}
         </td>
         <td className="sl-acts">
-          <button type="button" className="ce-pay" aria-label={`Pay ${p.name}`} onClick={() => { setCutting(false); setPaying(p); }}>Pay</button>
-          {p.cashOnly ? (
-            <RowMenu
-              name={p.name}
-              items={[
+          <button type="button" className="ce-pay" aria-label={`Pay salary to ${p.name}`} onClick={() => paySalary(p)}>Pay</button>
+          <RowMenu
+            name={p.name}
+            items={[
+              { label: "Give advance", run: () => setPaying({ p, start: { kind: "advance" } }) },
+              ...(p.cashOnly ? [
                 { label: "Edit details", run: () => setSheet(p) },
                 { label: p.isActive ? "Deactivate" : "Activate again", run: () => act(p.isActive ? "Deactivating…" : "Activating…", toggleCashEmployeeAction, { id: p.id, active: p.isActive ? "0" : "1" }) },
                 ...(boss ? [{ label: "Pay by bank too…", run: () => setAsking({ what: "bank", p }) }, { label: "Delete…", danger: true, run: () => setAsking({ what: "delete", p }) }] : []),
-              ]}
-            />
-          ) : <span className="sl-dots" aria-hidden style={{ display: "inline-block", visibility: "hidden" }} />}
+              ] : []),
+            ]}
+          />
         </td>
       </tr>
     );
@@ -248,7 +253,7 @@ export function CashView({ people, month, payMonths, organizations, designations
 
       {paying && (
         <PaySheet
-          who={paying} boss={boss} start={paying.now.state === "open" && payable ? { month, cut: cutting } : {}} onClose={() => setPaying(null)}
+          who={paying.p} boss={boss} start={paying.start} onClose={() => setPaying(null)}
           onPay={(fd) => { setPaying(null); act("Saving…", payEmployeeAction, fd); }}
         />
       )}

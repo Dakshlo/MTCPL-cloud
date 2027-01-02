@@ -14,7 +14,7 @@ import { FinanceLoadingOverlay } from "@/components/finance-loading-overlay";
 import { SalaryStyles } from "../salary/_ui/salary-parts";
 import { addLedgerEntryAction, deleteLedgerEntryAction } from "./actions";
 import { payEmployeeAction } from "./employees/actions";
-import { PayeePicker, PaySheet, type Payee } from "./employees/pay-sheet";
+import { PayeePicker, PaySheet, type Payee, type PayKind } from "./employees/pay-sheet";
 
 export type EntryView = {
   id: string;
@@ -26,6 +26,9 @@ export type EntryView = {
   isTransfer: boolean;
   note: string | null;
 };
+
+/** The two ways to pay an employee, each with a box of its own. */
+const STAFF: Record<string, PayKind> = { "EMPLOYEE SALARY": "salary", "EMPLOYEE ADVANCE": "advance" };
 
 // Branded spinning overlay while the form's action runs (useFormStatus must be a
 // child of the <form>).
@@ -53,8 +56,9 @@ export function LedgerCard({
   const [showDetails, setShowDetails] = useState(false);
   const [confirm, setConfirm] = useState<{ amount: number; counterparty: string; note: string } | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
-  // Paying an employee: who, and what was typed on the card before that.
-  const [payee, setPayee] = useState<"choose" | Payee | null>(null);
+  // Paying an employee: salary or an advance, then who, and what was typed on
+  // the card before that.
+  const [staff, setStaff] = useState<{ kind: PayKind; who: Payee | null } | null>(null);
   const [typed, setTyped] = useState({ amount: "", note: "" });
   const [fresh, setFresh] = useState(0);
   const [paying, startPaying] = useTransition();
@@ -83,11 +87,11 @@ export function LedgerCard({
     transition: "all 0.12s",
   });
 
-  const toEmployee = (sel: HTMLSelectElement) => {
+  const toEmployee = (sel: HTMLSelectElement, kind: PayKind) => {
     const fd = new FormData(sel.form!);
     setTyped({ amount: String(fd.get("amount") ?? ""), note: String(fd.get("note") ?? "").trim() });
     sel.value = "";
-    setPayee("choose");
+    setStaff({ kind, who: null });
   };
 
   return (
@@ -125,10 +129,10 @@ export function LedgerCard({
 
           <label style={{ display: "flex", flexDirection: "column", gap: 5 }}>
             <span style={lbl}>{direction === "pay" ? "Paid / given to" : "Received from"}</span>
-            <select name="counterparty" required defaultValue="" onChange={(e) => { if (e.target.value === "EMPLOYEE") toEmployee(e.target); }} style={{ ...inp, cursor: "pointer" }}>
+            <select name="counterparty" required defaultValue="" onChange={(e) => { const k = STAFF[e.target.value]; if (k) toEmployee(e.target, k); }} style={{ ...inp, cursor: "pointer" }}>
               <option value="" disabled>Select…</option>
               {options.map((o) => <option key={o} value={o}>{`${WHOM_EMOJI[o] ?? ""} ${o}`.trim()}</option>)}
-              {paysEmployees && direction === "pay" && <option value="EMPLOYEE">👤 EMPLOYEE (salary or advance)</option>}
+              {paysEmployees && direction === "pay" && Object.keys(STAFF).map((o) => <option key={o} value={o}>{`👤 ${o}`}</option>)}
             </select>
             <span style={{ fontSize: 10.5, color: "var(--muted)" }}>Pick <strong>{`${WHOM_EMOJI[options[0]] ?? ""} ${options[0]}`.trim()}</strong> to move money between the two accounts. For a party&apos;s name, put it in the Note.</span>
           </label>
@@ -172,15 +176,15 @@ export function LedgerCard({
         </div>
       )}
 
-      {payee && <SalaryStyles />}
+      {staff && <SalaryStyles />}
       <FinanceLoadingOverlay show={paying} label="Saving…" />
-      {payee === "choose" && <PayeePicker onPick={setPayee} onClose={() => setPayee(null)} />}
-      {payee && payee !== "choose" && (
+      {staff && !staff.who && <PayeePicker kind={staff.kind} onPick={(who) => setStaff({ ...staff, who })} onClose={() => setStaff(null)} />}
+      {staff?.who && (
         <PaySheet
-          who={payee} boss={canCancel} start={typed} onClose={() => setPayee(null)}
+          who={staff.who} boss={canCancel} start={{ kind: staff.kind, ...typed }} onClose={() => setStaff(null)}
           onPay={(fd) => {
             fd.set("return_to", "ledger");
-            setPayee(null);
+            setStaff(null);
             startPaying(async () => { await payEmployeeAction(fd); setFresh((n) => n + 1); setDirection(null); });
           }}
         />
