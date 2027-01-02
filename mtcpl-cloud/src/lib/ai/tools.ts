@@ -4067,14 +4067,14 @@ async function getSalarySnapshot(input: Record<string, unknown>) {
   const admin = createAdminSupabaseClient();
   const monthKey = istMonthKey(typeof input.month === "string" ? input.month : undefined);
 
-  const { data: emps } = await admin.from("salary_employees").select("is_active, pf_enabled, salary_type");
+  const { data: emps } = await admin.from("salary_employees").select("is_active, pf_enabled, salary_type").eq("cash_only", false);
   const e = (emps ?? []) as Array<{ is_active: boolean | null; pf_enabled: boolean | null; salary_type: string | null }>;
   const active = e.filter((x) => x.is_active).length;
   const pfEnabled = e.filter((x) => x.pf_enabled).length;
   // Salary type is the explicit per-employee toggle (variable = by attendance).
   const variable = e.filter((x) => x.salary_type === "variable").length;
 
-  const { data: pays } = await admin.from("salary_payments").select("status, gross, pf_amount, net").eq("month", monthKey);
+  const { data: pays } = await admin.from("salary_payments").select("status, gross, pf_amount, net").eq("month", monthKey).eq("cash_row", false);
   const p = (pays ?? []) as Array<{ status: string | null; gross: number | null; pf_amount: number | null; net: number | null }>;
   const draft = p.filter((x) => x.status === "draft");
   const paid = p.filter((x) => x.status === "paid");

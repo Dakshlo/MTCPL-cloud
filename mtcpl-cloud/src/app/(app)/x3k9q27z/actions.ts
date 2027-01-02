@@ -26,6 +26,23 @@ function txt(fd: FormData, k: string): string {
   return v == null ? "" : String(v);
 }
 
+/** Salary or an advance to an employee (mig 260) hangs on its ledger entry:
+ *  approving, rejecting or cancelling the one must do the same to the other,
+ *  so for these the database does both in one step. */
+async function isEmployeePayment(admin: ReturnType<typeof createAdminSupabaseClient>, id: string): Promise<boolean> {
+  if (!UUID.test(id)) return false;
+  const { count, error } = await admin.from("salary_cash_payments").select("id", { count: "exact", head: true }).eq("ledger_entry_id", id);
+  if (error) redirect(`/x3k9q27z?toast=${encodeURIComponent("Could not check this entry — try again")}`);
+  return (count ?? 0) > 0;
+}
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const uuidOrNull = (id: string) => (UUID.test(id) ? id : null);
+function paymentDone(toast: string): never {
+  revalidatePath("/x3k9q27z", "layout");
+  revalidatePath("/salary", "layout");
+  redirect(`/x3k9q27z?toast=${encodeURIComponent(toast)}`);
+}
+
 export async function addLedgerEntryAction(formData: FormData): Promise<void> {
   const { profile } = await requireAuth();
   const scope = ledgerScope(profile);
@@ -51,7 +68,9 @@ export async function addLedgerEntryAction(formData: FormData): Promise<void> {
     redirect(`/x3k9q27z?toast=${encodeURIComponent("Enter a valid amount")}`);
   }
   const counterparty = txt(formData, "counterparty").trim();
-  if (!counterparty) {
+  // An employee is paid through the Pay box, or the cash would be on the
+  // ledger and not on their salary.
+  if (!counterparty || counterparty.toUpperCase() === "EMPLOYEE") {
     redirect(`/x3k9q27z?toast=${encodeURIComponent("Choose who this is with")}`);
   }
   // Note is MANDATORY now (Naresh) — every entry must say what it's for.
@@ -108,6 +127,12 @@ export async function approveLedgerTransferAction(formData: FormData): Promise<v
   const group = txt(formData, "group");
   const id = txt(formData, "id");
   if (!group && !id) redirect("/x3k9q27z");
+  if (!group && (await isEmployeePayment(admin, id))) {
+    const { error } = await admin.rpc("ledger_cash_decide" as never, { p_entry: id, p_approve: true, p_by: uuidOrNull(profile.id) } as never);
+    if (error) paymentDone(`Not approved: ${error.message}`);
+    void logAudit(profile.id, "ledger_cash_approve", "personal_ledger", id, {});
+    paymentDone("Approved");
+  }
   const base = admin
     .from("personal_ledger_entries")
     .update({ status: "confirmed", approved_by: profile.id, approved_at: new Date().toISOString() })
@@ -127,6 +152,12 @@ export async function deleteLedgerEntryAction(formData: FormData): Promise<void>
   const admin = createAdminSupabaseClient();
   const id = txt(formData, "id");
   if (!id) redirect("/x3k9q27z");
+  if (await isEmployeePayment(admin, id)) {
+    const { error } = await admin.rpc("ledger_cash_cancel" as never, { p_entry: id, p_by: uuidOrNull(profile.id), p_reason: "Cancelled on the ledger" } as never);
+    if (error) paymentDone(`Not cancelled: ${error.message}`);
+    void logAudit(profile.id, "ledger_cash_cancel", "personal_ledger", id, {});
+    paymentDone("Entry cancelled, and taken off the employee's salary");
+  }
   const { data: row } = await admin.from("personal_ledger_entries").select("transfer_group").eq("id", id).maybeSingle();
   const group = (row as { transfer_group: string | null } | null)?.transfer_group ?? null;
   const { error } = group
@@ -145,6 +176,12 @@ export async function rejectLedgerTransferAction(formData: FormData): Promise<vo
   const group = txt(formData, "group");
   const id = txt(formData, "id");
   if (!group && !id) redirect("/x3k9q27z");
+  if (!group && (await isEmployeePayment(admin, id))) {
+    const { error } = await admin.rpc("ledger_cash_decide" as never, { p_entry: id, p_approve: false, p_by: uuidOrNull(profile.id) } as never);
+    if (error) paymentDone(`Not rejected: ${error.message}`);
+    void logAudit(profile.id, "ledger_cash_reject", "personal_ledger", id, {});
+    paymentDone("Rejected");
+  }
   const base = admin
     .from("personal_ledger_entries")
     .update({ status: "rejected", rejected_by: profile.id, rejected_at: new Date().toISOString() })
@@ -198,6 +235,13 @@ export async function wipeLedgerHistoryAction(formData: FormData): Promise<void>
   const zeroOffice = txt(formData, "zero_office") === "1";
 
   const admin = createAdminSupabaseClient();
+
+  // Wiped while it waits, a payment to an employee could never be approved
+  // or rejected again, and would hold up their salary for good.
+  const { count: waiting, error: waitErr } = await admin.from("salary_cash_payments").select("id", { count: "exact", head: true }).eq("status", "pending");
+  if (waitErr || (waiting ?? 0) > 0) {
+    redirect(`/x3k9q27z?toast=${encodeURIComponent("Not wiped: a payment to an employee is waiting for approval. Approve or reject it first")}`);
+  }
 
   // Everything as of THIS moment — the delete below touches only these
   // ids, never rows added while the wipe runs.

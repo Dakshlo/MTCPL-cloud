@@ -237,6 +237,48 @@ export function RowMenu({ name, items }: { name: string; items: Array<{ label: s
   );
 }
 
+/** Enter and the arrow keys walk the column, as in a sheet. */
+export function DaysInput({ name, value, max, absent, onSave, onRefuse }: { name: string; value: number | null; max: number; absent: boolean; onSave: (days: number | null) => void; onRefuse: (on: boolean) => void }) {
+  const [text, setText] = useState(value == null ? "" : String(value));
+  const [bad, setBad] = useState(false);
+  const typing = useRef(false);
+  useEffect(() => { if (!typing.current) { setText(value == null ? "" : String(value)); setBad(false); } }, [value]);
+  const tell = useRef(onRefuse);
+  tell.current = onRefuse;
+  useEffect(() => { tell.current(bad); return () => tell.current(false); }, [bad]);
+
+  const done = () => {
+    typing.current = false;
+    const t = text.trim();
+    const n = t === "" ? null : Number(t);
+    if (n != null && !(n >= 0 && n <= max)) { setBad(true); return; }
+    setBad(false);
+    if (n !== value) onSave(n);
+  };
+  const step = (el: HTMLInputElement, by: 1 | -1) => {
+    const all = [...(el.closest("table")?.querySelectorAll<HTMLInputElement>("input.sl-days") ?? [])];
+    const to = all[all.indexOf(el) + by];
+    if (to) to.focus(); else el.blur();
+  };
+  return (
+    <>
+      <input
+        className={`sl-days${absent ? ` off${value ? " some" : ""}` : value == null ? " need" : ""}`} inputMode="decimal" autoComplete="off" placeholder={absent ? "0" : undefined}
+        aria-label={`Days ${absent ? "absent" : "worked"} for ${name}`} aria-invalid={bad}
+        value={text}
+        onFocus={(e) => e.currentTarget.select()}
+        onChange={(e) => { typing.current = true; setText(e.target.value); }}
+        onBlur={done}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === "ArrowDown") { e.preventDefault(); step(e.currentTarget, 1); }
+          if (e.key === "ArrowUp") { e.preventDefault(); step(e.currentTarget, -1); }
+        }}
+      />
+      {bad && <small className="sl-bad">0 to {max} days. Not saved</small>}
+    </>
+  );
+}
+
 /** One accent (gold), red only for something wrong, no icons in rows. */
 export function SalaryStyles() {
   return (
@@ -445,7 +487,7 @@ button.sl-row:hover .sl-row-go { color: var(--gold-dark); }
 .sl-look b { display: block; font-weight: 800; }
 .sl-look ul { margin: 2px 0 0; padding-left: 17px; }
 .sl-fix { margin: 6px 0 0; padding: 0; list-style: none; }
-.sl-fix li { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) 104px; align-items: center; gap: 4px 16px; padding: 7px 0; border-top: 1px solid var(--gold-border); }
+.sl-fix li { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) minmax(104px, auto); align-items: center; gap: 4px 16px; padding: 7px 0; border-top: 1px solid var(--gold-border); }
 .sl-fix li:first-child { border-top: none; }
 .sl-fix b { font-weight: 700; }
 .sl-fix small { margin-left: 7px; font-size: 12px; color: var(--muted); }
@@ -490,6 +532,10 @@ button.sl-row:hover .sl-row-go { color: var(--gold-dark); }
 .sl-quick button { padding: 8px 13px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); cursor: pointer; font: inherit; font-size: 13px; font-weight: 700; color: var(--text); }
 .sl-quick button[aria-pressed="true"] { border-color: var(--gold-dark); background: var(--gold-subtle); color: var(--gold-dark); }
 .sl-big { font-size: 22px !important; font-weight: 800; }
+/* One name in a list to choose from. */
+.sl-payee { display: block; width: 100%; padding: 10px 12px; border: none; border-bottom: 1px solid var(--border-light); background: none; cursor: pointer; text-align: left; font: inherit; font-size: 14px; color: var(--text); }
+.sl-payee:hover, .sl-payee:focus-visible { background: var(--gold-subtle); outline: none; }
+.sl-payee small { display: block; margin-top: 1px; font-size: 12px; color: var(--muted); }
 .sl-open { color: inherit; text-decoration: none; }
 .sl-open:hover, tr:hover .sl-open { color: var(--gold-dark); text-decoration: underline; text-underline-offset: 3px; }
 .sl-people tbody tr[data-row] { cursor: pointer; }
@@ -556,8 +602,8 @@ button.sl-row:hover .sl-row-go { color: var(--gold-dark); }
 .sl-form { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 14px; }
 .sl-form label { display: block; font-size: 12.5px; font-weight: 600; color: var(--muted); }
 .sl-form .wide { grid-column: 1 / -1; }
-.sl-form input { display: block; width: 100%; margin-top: 4px; padding: 9px 11px; font: inherit; font-size: 14px; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 9px; }
-.sl-form input:focus { outline: none; border-color: var(--gold-dark); box-shadow: 0 0 0 3px var(--gold-subtle); }
+.sl-form input, .sl-form select { display: block; width: 100%; margin-top: 4px; padding: 9px 11px; font: inherit; font-size: 14px; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 9px; }
+.sl-form input:focus, .sl-form select:focus { outline: none; border-color: var(--gold-dark); box-shadow: 0 0 0 3px var(--gold-subtle); }
 .sl-form input:disabled { opacity: .55; }
 .sl-form input.caps { text-transform: uppercase; }
 /* Marked only while it is still empty. */

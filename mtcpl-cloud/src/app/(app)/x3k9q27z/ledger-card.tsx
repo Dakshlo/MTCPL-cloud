@@ -11,7 +11,10 @@ import { useRef, useState, useTransition } from "react";
 import { useFormStatus } from "react-dom";
 import { rupee } from "@/lib/challan-pricing";
 import { FinanceLoadingOverlay } from "@/components/finance-loading-overlay";
+import { SalaryStyles } from "../salary/_ui/salary-parts";
 import { addLedgerEntryAction, deleteLedgerEntryAction } from "./actions";
+import { payEmployeeAction } from "./employees/actions";
+import { PayeePicker, PaySheet, type Payee } from "./employees/pay-sheet";
 
 export type EntryView = {
   id: string;
@@ -32,7 +35,7 @@ function FormPending() {
 }
 
 export function LedgerCard({
-  account, title, emoji, balance, entries, canEdit, canCancel = false, options,
+  account, title, emoji, balance, entries, canEdit, canCancel = false, options, paysEmployees = false,
 }: {
   account: "home" | "office";
   title: string;
@@ -42,12 +45,19 @@ export function LedgerCard({
   canEdit: boolean;
   canCancel?: boolean;
   options: string[];
+  /** Office only: "Pay" can go to an employee, as salary or advance (mig 260). */
+  paysEmployees?: boolean;
 }) {
   const [direction, setDirection] = useState<"receive" | "pay" | null>(null);
   const [dirErr, setDirErr] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
   const [confirm, setConfirm] = useState<{ amount: number; counterparty: string; note: string } | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
+  // Paying an employee: who, and what was typed on the card before that.
+  const [payee, setPayee] = useState<"choose" | Payee | null>(null);
+  const [typed, setTyped] = useState({ amount: "", note: "" });
+  const [fresh, setFresh] = useState(0);
+  const [paying, startPaying] = useTransition();
   const positive = balance >= 0;
   const confirmedCount = entries.filter((e) => e.status === "confirmed").length;
 
@@ -73,6 +83,13 @@ export function LedgerCard({
     transition: "all 0.12s",
   });
 
+  const toEmployee = (sel: HTMLSelectElement) => {
+    const fd = new FormData(sel.form!);
+    setTyped({ amount: String(fd.get("amount") ?? ""), note: String(fd.get("note") ?? "").trim() });
+    sel.value = "";
+    setPayee("choose");
+  };
+
   return (
     <div style={{ border: "1px solid var(--border)", borderRadius: 20, background: "var(--surface, #fff)", overflow: "hidden", display: "flex", flexDirection: "column", boxShadow: "0 1px 2px rgba(45,36,16,0.05), 0 10px 30px rgba(45,36,16,0.07)" }}>
       {/* Balance header — soft signed tint + a hairline of the same colour. */}
@@ -92,7 +109,7 @@ export function LedgerCard({
 
       {/* Receive / Pay form */}
       {canEdit && (
-        <form ref={formRef} action={addLedgerEntryAction} autoComplete="off" style={{ padding: "16px 20px", display: "flex", flexDirection: "column", gap: 13, borderBottom: "1px solid var(--border)" }}>
+        <form key={fresh} ref={formRef} action={addLedgerEntryAction} autoComplete="off" style={{ padding: "16px 20px", display: "flex", flexDirection: "column", gap: 13, borderBottom: "1px solid var(--border)" }}>
           <input type="hidden" name="account" value={account} />
           <input type="hidden" name="direction" value={direction ?? ""} />
 
@@ -108,9 +125,10 @@ export function LedgerCard({
 
           <label style={{ display: "flex", flexDirection: "column", gap: 5 }}>
             <span style={lbl}>{direction === "pay" ? "Paid / given to" : "Received from"}</span>
-            <select name="counterparty" required defaultValue="" style={{ ...inp, cursor: "pointer" }}>
+            <select name="counterparty" required defaultValue="" onChange={(e) => { if (e.target.value === "EMPLOYEE") toEmployee(e.target); }} style={{ ...inp, cursor: "pointer" }}>
               <option value="" disabled>Select…</option>
               {options.map((o) => <option key={o} value={o}>{`${WHOM_EMOJI[o] ?? ""} ${o}`.trim()}</option>)}
+              {paysEmployees && direction === "pay" && <option value="EMPLOYEE">👤 EMPLOYEE (salary or advance)</option>}
             </select>
             <span style={{ fontSize: 10.5, color: "var(--muted)" }}>Pick <strong>{`${WHOM_EMOJI[options[0]] ?? ""} ${options[0]}`.trim()}</strong> to move money between the two accounts. For a party&apos;s name, put it in the Note.</span>
           </label>
@@ -152,6 +170,20 @@ export function LedgerCard({
             </div>
           </div>
         </div>
+      )}
+
+      {payee && <SalaryStyles />}
+      <FinanceLoadingOverlay show={paying} label="Saving…" />
+      {payee === "choose" && <PayeePicker onPick={setPayee} onClose={() => setPayee(null)} />}
+      {payee && payee !== "choose" && (
+        <PaySheet
+          who={payee} boss={canCancel} start={typed} onClose={() => setPayee(null)}
+          onPay={(fd) => {
+            fd.set("return_to", "ledger");
+            setPayee(null);
+            startPaying(async () => { await payEmployeeAction(fd); setFresh((n) => n + 1); setDirection(null); });
+          }}
+        />
       )}
 
       {/* Details opener */}
@@ -255,6 +287,7 @@ function DetailsModal({ title, emoji, balance, positive, entries, canCancel, onC
                 <div style={{ fontSize: 13.5, color: "var(--text)", lineHeight: 1.5 }}>
                   <strong>{cancelEntry.direction === "receive" ? "From" : "To"} {cancelEntry.counterparty}</strong> · <strong style={{ fontFamily: "ui-monospace, monospace" }}>{rupee(cancelEntry.amount)}</strong>
                   {cancelEntry.isTransfer && <span style={{ display: "block", marginTop: 6, fontSize: 12, color: "#4f46e5", fontWeight: 700 }}>⇄ This is a transfer — its matching half in the other account will be cancelled too.</span>}
+                  {cancelEntry.counterparty === "EMPLOYEE" && <span style={{ display: "block", marginTop: 6, fontSize: 12.5, color: "#b45309", fontWeight: 700 }}>It is also taken off this employee&apos;s salary or advance.</span>}
                 </div>
                 <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 18 }}>
                   <button type="button" onClick={() => setCancelEntry(null)} style={ghostBtn}>Keep it</button>
@@ -313,7 +346,7 @@ function AmountField() {
 
 // "To whom" is a mandatory pick (no free typing) — party names go in the Note.
 // Emoji makes Home / Office / Other easy to tell apart in the dropdown.
-const WHOM_EMOJI: Record<string, string> = { OFFICE: "🏢", HOME: "🏠", OTHER: "✏️" };
+const WHOM_EMOJI: Record<string, string> = { OFFICE: "🏢", HOME: "🏠", OTHER: "✏️", EMPLOYEE: "👤" };
 
 const inp: React.CSSProperties = {
   width: "100%", padding: "10px 12px", borderRadius: 9, border: "1px solid var(--border)",

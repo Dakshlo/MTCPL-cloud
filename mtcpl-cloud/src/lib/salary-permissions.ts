@@ -132,14 +132,19 @@ export function payFigures(
     pfEnabled: boolean; pfPercent: number; esiEnabled: boolean; esiPercent: number; tdsEnabled: boolean; tdsPercent: number;
   },
   attendanceDays: number | null,
-  x: { absentDays: number | null; otAmount: number; advance: number; otherDeduction: number; addition: number },
+  x: {
+    absentDays: number | null; otAmount: number; advance: number; otherDeduction: number; addition: number;
+    /** Of this month's salary, already handed over in cash (mig 260). It comes off what is left to pay, never off what
+     *  was earned: PF, ESI and TDS are on the whole salary. The database does the same sum by itself on every save. */
+    cashPaid: number;
+  },
   monthKey: string,
 ): { gross: number; pfAmount: number; esiAmount: number; tdsAmount: number; net: number } {
   const gross = earnedSalary({ monthlySalary: e.monthlySalary, dailySalary: e.dailySalary, salaryType: e.salaryType, attendanceDays, absentDays: x.absentDays, monthKey });
   const pfAmount = computePf(gross, e.pfPercent, e.pfEnabled);
   const esiAmount = computeEsi(gross, e.esiPercent, e.esiEnabled);
   const tdsAmount = computeTds(gross, e.tdsPercent, e.tdsEnabled);
-  const net = Math.round((gross - pfAmount - esiAmount - tdsAmount + x.otAmount - x.advance - x.otherDeduction + x.addition) * 100) / 100;
+  const net = Math.round((gross - pfAmount - esiAmount - tdsAmount + x.otAmount - x.advance - x.otherDeduction + x.addition - x.cashPaid) * 100) / 100;
   return { gross, pfAmount, esiAmount, tdsAmount, net };
 }
 

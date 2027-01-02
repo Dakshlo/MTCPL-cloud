@@ -14,6 +14,8 @@ export type SalaryEmployee = {
   esiEnabled: boolean; esiNumber: string | null; esiPercent: number;
   tdsEnabled: boolean; tdsPercent: number;
   joinedOn: string | null; isActive: boolean; notes: string | null;
+  /** Paid only in cash, so known only to the Cash Employees pages (mig 260). */
+  cashOnly: boolean;
   /** Only for the ID card. */
   bloodGroup: string | null; emergencyPhone: string | null;
 };
@@ -40,7 +42,10 @@ export type SalaryPaymentRow = {
   absentDays: number | null;
   /** The most that can be cut from this pay for the person's advance. */
   advanceOpen: number;
-  otherDeduction: number; addition: number; net: number;
+  otherDeduction: number; addition: number;
+  /** Part of this month's salary that was already paid, in cash. `net` is what is left after it. */
+  cashPaid: number;
+  net: number;
   note: string | null; status: "draft" | "paid"; paidAt: string | null;
 };
 
@@ -80,7 +85,25 @@ export type PersonMonth = {
   /** Days worked, or days absent for a fixed salary. Null when neither was entered. */
   days: number | null; absent: number | null;
   gross: number; pf: number; esi: number; tds: number;
-  overtime: number; bonus: number; otherCut: number; advance: number; net: number;
+  overtime: number; bonus: number; otherCut: number; advance: number;
+  /** Part of it that was paid in cash. `net` is the rest. */
+  cashPaid: number; net: number;
+  /** The whole month is paid in cash and never goes to the bank. */
+  cashRow: boolean;
+};
+
+/** Cash handed to somebody from the office's own money (mig 260). */
+export type CashPayment = {
+  id: string;
+  /** Its line on the ledger. Gone once the ledger's history is wiped, and then it can't be cancelled. */
+  entryId: string | null;
+  /** The advance it became, if it is one. */
+  advanceId: string | null;
+  kind: "salary" | "advance"; month: string | null; amount: number; givenOn: string; note: string | null;
+  status: "pending" | "confirmed" | "rejected" | "cancelled";
+  at: string; by: string | null;
+  /** When it was approved, refused or cancelled, by whom and why. */
+  endedAt: string | null; endedBy: string | null; reason: string | null;
 };
 
 /** A line of the timeline. `lines` are the small print under it. */
@@ -92,5 +115,7 @@ export type Person = {
   cardUrl: string;
   months: PersonMonth[];
   advances: Advance[];
+  /** Only for the Cash Employees pages; empty for the office. */
+  cash: CashPayment[];
   events: PersonEvent[];
 };

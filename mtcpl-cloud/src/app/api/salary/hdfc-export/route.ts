@@ -63,15 +63,19 @@ export async function GET(req: NextRequest) {
 
     let q = admin
       .from("salary_payments")
-      .select("id, net, status, batch_id, attendance_days, salary_employees(name, beneficiary_name, account_number, bank_name, ifsc, salary_type)")
-      .eq("status", "draft");
+      .select("id, net, cash_paid, status, batch_id, attendance_days, salary_employees(name, beneficiary_name, account_number, bank_name, ifsc, salary_type)")
+      .eq("status", "draft")
+      .eq("cash_row", false);
     q = batchId ? q.eq("batch_id", batchId) : q.eq("month", month).is("batch_id", null);
     const { data, error } = await q;
     if (error) return NextResponse.json({ ok: false, error: error.message }, { status: 500 });
 
     type Emp = { name: string; beneficiary_name: string | null; account_number: string | null; bank_name: string | null; ifsc: string | null; salary_type: string | null };
-    type Row = { id: string; net: number; attendance_days: number | null; salary_employees: Emp | Emp[] | null };
-    const rows = ((data ?? []) as unknown as Row[]).map((r) => {
+    type Row = { id: string; net: number; cash_paid: number; attendance_days: number | null; salary_employees: Emp | Emp[] | null };
+    const found = (data ?? []) as unknown as Row[];
+    // Somebody whose whole salary was paid in cash has no line: HDFC refuses
+    // the file over one zero.
+    const rows = found.filter((r) => !(Number(r.net) === 0 && Number(r.cash_paid) > 0)).map((r) => {
       const e = Array.isArray(r.salary_employees) ? r.salary_employees[0] : r.salary_employees;
       return {
         net: Number(r.net) || 0,
@@ -85,6 +89,9 @@ export async function GET(req: NextRequest) {
       };
     });
 
+    if (rows.length === 0 && found.length > 0) {
+      return NextResponse.json({ ok: false, error: "Everyone here is already paid in cash, so there is no bank file. Mark the batch as paid." }, { status: 400 });
+    }
     if (rows.length === 0) {
       return NextResponse.json({ ok: false, error: "No DRAFT rows to pay here — prepare a batch first (or everything is already paid)." }, { status: 400 });
     }

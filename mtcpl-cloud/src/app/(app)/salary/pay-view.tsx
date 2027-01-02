@@ -30,13 +30,13 @@ import { absentCut, daysInSalaryMonth, payFigures } from "@/lib/salary-permissio
 import { compareUnits, unitNumber } from "@/lib/salary-units";
 import { KEEP_YOUR_PLACE_CSS, useKeepYourPlace } from "@/lib/use-keep-your-place";
 import { NO_DESIG, NO_ORG } from "./_ui/salary-ui";
-import { Confirm, RailItem, Refusal, RowMenu, SalaryStyles, SendBack, Veil, Who, hold, keptView, leaveFor, useFreshOnReturn, useNoteView, useStay } from "./_ui/salary-parts";
+import { Confirm, DaysInput, RailItem, Refusal, RowMenu, SalaryStyles, SendBack, Veil, Who, hold, keptView, leaveFor, useFreshOnReturn, useNoteView, useStay } from "./_ui/salary-parts";
 import {
   Hero, PfExportControl, RegisterExportControl, btnGhost, btnPrimary, dayShort, daysText, groupByOrgDesig, inr, monthLabel, people, shiftMonth,
 } from "./salary-client";
 import { stamp } from "./salary-format";
 import {
-  approveSalaryBatchAction, cutAdvanceAction, dropSalaryBatchAction, groupUnbatchedIntoBatchAction, markSalaryBatchPaidAction,
+  approveSalaryBatchAction, cutAdvanceAction, dropSalaryBatchAction, extraToAdvanceAction, groupUnbatchedIntoBatchAction, markSalaryBatchPaidAction,
   prepareSalaryBatchAction, removeSalaryPaymentAction, reopenSalaryBatchAction, saveDaysAction, sendBackSalaryBatchAction, sendSalaryBatchAction, unlockBatchHdfcAction,
   unmarkSalaryPaymentPaidAction, updateSalaryPaymentAction, upsertSalaryEmployeeAction,
 } from "./actions";
@@ -48,7 +48,12 @@ const jobName = (d: string) => (d === NO_DESIG ? "No designation" : d);
 const orgOf = (x: { organization: string | null }) => (x.organization ?? "").trim() || NO_ORG;
 const jobOf = (x: { designation: string | null }) => (x.designation ?? "").trim() || NO_DESIG;
 const sumOf = (rows: SalaryPaymentRow[], of: (r: SalaryPaymentRow) => number) => Math.round(rows.reduce((a, r) => a + of(r), 0) * 100) / 100;
-const total = (rows: SalaryPaymentRow[]) => sumOf(rows, (r) => r.net);
+/** Nothing yet, until a daily man's days are in: cash he already got would
+ *  otherwise be taken off everybody else's total. */
+const noDaysYet = (r: SalaryPaymentRow) => r.salaryType === "variable" && r.attendanceDays == null;
+const total = (rows: SalaryPaymentRow[]) => sumOf(rows, (r) => (noDaysYet(r) ? 0 : r.net));
+/** The whole month was already paid in cash. Nothing for the bank to do, so nothing is missing. */
+const settled = (r: SalaryPaymentRow) => r.net === 0 && r.cashPaid > 0;
 /** The number in this person's box: days worked, or days absent if fixed. */
 const isFixed = (r: SalaryPaymentRow) => r.salaryType === "fixed";
 const boxOf = (r: SalaryPaymentRow) => (isFixed(r) ? r.absentDays : r.attendanceDays);
@@ -64,9 +69,9 @@ function lackText(m: Missing[]): string {
 /** Where a batch stands, and what is stopping it. */
 function standing(batch: SalaryBatch, rows: SalaryPaymentRow[], approvalOn: boolean) {
   const draft = rows.filter((r) => r.status === "draft");
-  const noDays = draft.filter((r) => r.salaryType === "variable" && r.attendanceDays == null);
+  const noDays = draft.filter(noDaysYet);
   // The bank refuses the whole file over one zero, so it is caught here.
-  const fix = draft.filter((r) => !r.hasBank || (!noDays.includes(r) && !(r.net > 0)));
+  const fix = draft.filter((r) => !settled(r) && (!r.hasBank || (!noDays.includes(r) && !(r.net > 0))));
   const paid = batch.status === "paid" || draft.length === 0;
   const filed = !paid && !!batch.hdfcGeneratedAt;
   const approved = !approvalOn || !!batch.approvedAt;
@@ -85,7 +90,7 @@ function stateText(s: Standing, batch: SalaryBatch): { text: string; tone: strin
     case "fix": return { text: `${s.fix.length} to fix`, tone: "sl-bad" };
     case "send": return { text: "Ready. Send for approval", tone: "sl-wait" };
     case "approve": return { text: "In approval, with the owner", tone: "sl-wait" };
-    default: return { text: "Approved. Download the bank file", tone: "sl-ok" };
+    default: return { text: total(s.draft) > 0 ? "Approved. Download the bank file" : "Approved. Mark as paid", tone: "sl-ok" };
   }
 }
 
@@ -447,6 +452,7 @@ function BatchScreen({ batch, rows, employees, organizations, designations, mont
           s={s} batch={batch} monthYm={monthYm} isBoss={isBoss} somePaid={somePaid} unsaved={unsaved}
           refused={rows.filter((r) => refused.includes(r.id)).map((r) => r.employeeName)}
           lacking={lacking} onPerson={setPersonId} onPay={setEditId} onAsk={setAsk}
+          onExtra={(id) => act("Saving…", extraToAdvanceAction, { id })}
         />
       </section>
 
@@ -656,6 +662,7 @@ function Snapshot({ rows, label, monthYm, sending, twins, onYes, onClose }: {
         {line("TDS", (r) => r.tdsAmount, "−")}
         {line("Advance cut", (r) => r.advance, "−")}
         {line("Other cuts", (r) => r.otherDeduction, "−")}
+        {line("Already paid in cash", (r) => r.cashPaid, "−")}
         <div><span>To pay</span><span>{inr(total(rows))}</span></div>
       </div>
       {look.length > 0 && <div className="sl-look"><b>Check once</b><ul>{look.map((l) => <li key={l}>{l}</li>)}</ul></div>}
@@ -665,9 +672,11 @@ function Snapshot({ rows, label, monthYm, sending, twins, onYes, onClose }: {
 }
 
 /** The one thing to do now. */
-function NextStep({ s, batch, monthYm, isBoss, somePaid, unsaved, refused, lacking, onPerson, onPay, onAsk }: {
+function NextStep({ s, batch, monthYm, isBoss, somePaid, unsaved, refused, lacking, onPerson, onPay, onExtra, onAsk }: {
   s: Standing; batch: SalaryBatch; monthYm: string; isBoss: boolean; somePaid: boolean; unsaved: number; refused: string[];
   lacking: (r: SalaryPaymentRow) => Missing[]; onPerson: (rowId: string) => void; onPay: (rowId: string) => void;
+  /** More was paid in cash than the month came to: the rest becomes an advance. */
+  onExtra: (rowId: string) => void;
   onAsk: (what: "send" | "approve" | "back" | "paid" | "cancel") => void;
 }) {
   const plain = { ...btnGhost, background: "var(--surface)" };
@@ -693,11 +702,13 @@ function NextStep({ s, batch, monthYm, isBoss, somePaid, unsaved, refused, lacki
         <ul className="sl-fix">
           {s.fix.map((r) => {
             const lack = lackText(lacking(r));
+            const extra = !lack && r.net < 0 && r.cashPaid > 0 ? Math.min(-r.net, r.cashPaid) : 0;
+            const [label, run] = lack ? ["Add details", onPerson] as const : extra ? ["Make it an advance", onExtra] as const : ["Check pay", onPay] as const;
             return (
               <li key={r.id}>
                 <span><b>{r.employeeName}</b>{r.fatherName && <small>{r.fatherName}</small>}</span>
-                <span>{lack || (r.net < 0 ? "The cuts are more than the pay" : "Nothing to pay this month")}</span>
-                <button type="button" style={{ ...plain, padding: "6px 13px" }} aria-label={`${lack ? "Add details" : "Check pay"} for ${r.employeeName}`} onClick={() => (lack ? onPerson : onPay)(r.id)}>{lack ? "Add details" : "Check pay"}</button>
+                <span>{lack || (extra ? `${inr(extra)} more was paid in cash than the pay` : r.net < 0 ? "The cuts are more than the pay" : "Nothing to pay this month")}</span>
+                <button type="button" style={{ ...plain, padding: "6px 13px" }} aria-label={`${label} for ${r.employeeName}`} onClick={() => run(r.id)}>{label}</button>
               </li>
             );
           })}
@@ -724,6 +735,12 @@ function NextStep({ s, batch, monthYm, isBoss, somePaid, unsaved, refused, lacki
         <button type="button" onClick={() => onAsk("back")} style={{ ...btnGhost, padding: "11px 18px", background: "none", borderColor: "rgba(255,255,255,.6)", color: "#fff" }}>Send back</button>
         <button type="button" onClick={() => onAsk("approve")} style={{ ...btnPrimary, padding: "12px 26px", background: "#fff", color: "#3b2a10" }}>Approve</button>
       </span>}
+    </div>
+  );
+  if (s.next === "file" && total(s.draft) === 0) return (
+    <div className="sl-next">
+      <div><strong>Approved. Nothing for the bank to pay</strong>{people(s.draft.length)}, all already paid in cash.</div>
+      <span><button type="button" onClick={() => onAsk("paid")} style={btnPrimary}>Mark as paid</button></span>
     </div>
   );
   if (s.next === "file") return (
@@ -798,6 +815,7 @@ function PayRow({ r, batchId, locked, twin, lack, mark, monthYm, onDays, onRefus
   const other = [
     r.otAmount ? `Overtime +${amt(r.otAmount)}` : "", r.addition ? `Bonus +${amt(r.addition)}` : "",
     r.advance ? `Advance −${amt(r.advance)}` : "", r.otherDeduction ? `Cut −${amt(r.otherDeduction)}` : "", r.tdsAmount ? `TDS −${amt(r.tdsAmount)}` : "",
+    r.cashPaid ? `Already paid −${amt(r.cashPaid)}` : "",
   ].filter(Boolean);
   const error = typeof r.saving === "object" ? r.saving.error : "";
   return (
@@ -827,51 +845,9 @@ function PayRow({ r, batchId, locked, twin, lack, mark, monthYm, onDays, onRefus
       <td className="r">{amt(r.pfAmount)}</td>
       <td className="r">{amt(r.esiAmount)}</td>
       <td className="r">{other.length ? other.map((o) => <small key={o} style={{ marginTop: 0 }}>{o}</small>) : <span className="sl-none">–</span>}</td>
-      <td className="r net">{amt(r.net)}{mark && <small className={r.status === "paid" ? "sl-ok" : "sl-bad"}>{r.status === "paid" ? "Paid" : "Not paid"}</small>}</td>
+      <td className="r net">{noDaysYet(r) ? "–" : amt(r.net)}{mark && <small className={r.status === "paid" ? "sl-ok" : "sl-bad"}>{r.status === "paid" ? "Paid" : "Not paid"}</small>}</td>
       <td className="sl-acts"><button type="button" onClick={onEdit} style={{ ...btnGhost, padding: "6px 10px" }}>{locked ? "View" : "Edit"}</button></td>
     </tr>
-  );
-}
-
-/** Enter and the arrow keys walk the column, as in a sheet. */
-function DaysInput({ name, value, max, absent, onSave, onRefuse }: { name: string; value: number | null; max: number; absent: boolean; onSave: (days: number | null) => void; onRefuse: (on: boolean) => void }) {
-  const [text, setText] = useState(value == null ? "" : String(value));
-  const [bad, setBad] = useState(false);
-  const typing = useRef(false);
-  useEffect(() => { if (!typing.current) { setText(value == null ? "" : String(value)); setBad(false); } }, [value]);
-  const tell = useRef(onRefuse);
-  tell.current = onRefuse;
-  useEffect(() => { tell.current(bad); return () => tell.current(false); }, [bad]);
-
-  const done = () => {
-    typing.current = false;
-    const t = text.trim();
-    const n = t === "" ? null : Number(t);
-    if (n != null && !(n >= 0 && n <= max)) { setBad(true); return; }
-    setBad(false);
-    if (n !== value) onSave(n);
-  };
-  const step = (el: HTMLInputElement, by: 1 | -1) => {
-    const all = [...(el.closest("table")?.querySelectorAll<HTMLInputElement>("input.sl-days") ?? [])];
-    const to = all[all.indexOf(el) + by];
-    if (to) to.focus(); else el.blur();
-  };
-  return (
-    <>
-      <input
-        className={`sl-days${absent ? ` off${value ? " some" : ""}` : value == null ? " need" : ""}`} inputMode="decimal" autoComplete="off" placeholder={absent ? "0" : undefined}
-        aria-label={`Days ${absent ? "absent" : "worked"} for ${name}`} aria-invalid={bad}
-        value={text}
-        onFocus={(e) => e.currentTarget.select()}
-        onChange={(e) => { typing.current = true; setText(e.target.value); }}
-        onBlur={done}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === "ArrowDown") { e.preventDefault(); step(e.currentTarget, 1); }
-          if (e.key === "ArrowUp") { e.preventDefault(); step(e.currentTarget, -1); }
-        }}
-      />
-      {bad && <small className="sl-bad">0 to {max} days. Not saved</small>}
-    </>
   );
 }
 
@@ -885,7 +861,9 @@ function CutAdvance({ r, monthYm, wait, onSave, onClose }: { r: SalaryPaymentRow
   const pay = r.net + r.advance;
   const half = Math.round(r.advanceOpen / 2);
   // At exactly the pay nothing is left, and the bank refuses a ₹ 0 line.
-  const bad = cut < 0 ? "Type an amount." : cut > r.advanceOpen ? `Only ${inr(r.advanceOpen)} is left to cut.` : !noDays && cut > 0 && cut >= pay ? `The pay this month is ${inr(pay)}. Cut less than that, the bank does not accept a salary of ₹ 0.` : "";
+  // Unless a part was paid in cash: then the month is simply complete.
+  const over = r.cashPaid > 0 ? cut > pay : cut >= pay;
+  const bad = cut < 0 ? "Type an amount." : cut > r.advanceOpen ? `Only ${inr(r.advanceOpen)} is left to cut.` : !noDays && cut > 0 && over ? r.cashPaid > 0 ? `Only ${inr(Math.max(0, pay))} is left to pay this month.` : `The pay this month is ${inr(pay)}. Cut less than that, the bank does not accept a salary of ₹ 0.` : "";
   const quick = (label: string, n: number) => <button type="button" aria-pressed={text !== "" && cut === n} onClick={() => setText(String(n))}>{label}</button>;
   return (
     <Veil>
@@ -902,7 +880,7 @@ function CutAdvance({ r, monthYm, wait, onSave, onClose }: { r: SalaryPaymentRow
           </div>
           {bad && <p className="sl-bad" style={{ margin: "12px 0 0", fontSize: 13 }}>{bad}</p>}
           <div className="sl-sum">
-            <div><span>Pay this month</span><span>{noDays ? "Days not entered yet" : inr(pay)}</span></div>
+            <div><span>{r.cashPaid > 0 ? "Left to pay this month" : "Pay this month"}</span><span>{noDays ? "Days not entered yet" : inr(pay)}</span></div>
             <div><span>Advance cut</span><span>− {inr(cut)}</span></div>
             {!noDays && <div><span>Bank will pay</span><span>{inr(pay - cut)}</span></div>}
             <div><span>Advance left after this</span><span>{inr(Math.max(0, r.advanceOpen - cut))}</span></div>
@@ -943,7 +921,7 @@ function EditSheet({ r, monthYm, locked, isBoss, onClose, onPerson, onSave, onRe
   const otKept = f.ot_hours === start(r.otHours) && !f.ot_rate && !r.otHours;
   const otAmount = otKept ? r.otAmount : Math.round(n(f.ot_hours) * n(f.ot_rate) * 100) / 100;
   const okDays = daysBad ? null : days;
-  const x = { absentDays: daily ? null : okDays, otAmount, advance: n(f.advance), otherDeduction: n(f.other_deduction), addition: n(f.addition) };
+  const x = { absentDays: daily ? null : okDays, otAmount, advance: n(f.advance), otherDeduction: n(f.other_deduction), addition: n(f.addition), cashPaid: r.cashPaid };
   const fig = payFigures(r, daily ? okDays : r.attendanceDays, x, monthYm);
   const advBad = !locked && (x.advance < 0 || x.advance > r.advanceOpen);
   const absentAmt = daily ? 0 : absentCut(r.monthlySalary, okDays, monthYm);
@@ -986,7 +964,7 @@ function EditSheet({ r, monthYm, locked, isBoss, onClose, onPerson, onSave, onRe
             {absentAmt > 0 && <><div><span>Salary</span><span>{inr(r.monthlySalary)}</span></div>{line(`${daysText(okDays ?? 0)} absent`, absentAmt, "− ")}</>}
             <div><span>Earned</span><span>{inr(fig.gross)}</span></div>
             {line("PF", fig.pfAmount, "− ")}{line("ESI", fig.esiAmount, "− ")}{line("TDS", fig.tdsAmount, "− ")}
-            {line("Overtime", otAmount, "+ ")}{line("Bonus or extra", x.addition, "+ ")}{line("Advance", x.advance, "− ")}{line("Other cut", x.otherDeduction, "− ")}
+            {line("Overtime", otAmount, "+ ")}{line("Bonus or extra", x.addition, "+ ")}{line("Advance", x.advance, "− ")}{line("Other cut", x.otherDeduction, "− ")}{line("Already paid in cash", r.cashPaid, "− ")}
             <div><span>To pay</span><span>{inr(fig.net)}</span></div>
           </div>
         </div>

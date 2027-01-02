@@ -164,6 +164,8 @@ async function sentBatchOf(admin: ReturnType<typeof createAdminSupabaseClient>, 
   return b ? { label: b.label, filed: !!b.hdfc_generated_at } : null;
 }
 
+/** The stand-in account of a test copy has no real id. */
+const uuidOrNull = (id: string) => (/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) ? id : null);
 const isBoss = (p: { role: string }) => p.role === "owner" || p.role === "developer";
 
 // ── Employee master ─────────────────────────────────────────────────
@@ -244,7 +246,7 @@ export async function upsertSalaryEmployeeAction(formData: FormData): Promise<vo
       const sent = await sentBatchOf(admin, id);
       if (sent && !sent.filed) go(`Not saved: ${name} is in ${sent.label}, which was sent for approval, so the bank account cannot be changed. The owner can send the batch back first`);
     }
-    const { error } = await admin.from("salary_employees").update({ ...row, updated_at: new Date().toISOString() } as never).eq("id", id);
+    const { error } = await admin.from("salary_employees").update({ ...row, updated_at: new Date().toISOString() } as never).eq("id", id).eq("cash_only", false);
     if (error) go(`Could not save: ${error.message}`);
     const changes = before ? diffEmployee(before as Record<string, unknown>, row) : [];
     void logAudit(profile.id, "salary_employee_updated", "salary_employee", id, { name, changes });
@@ -273,7 +275,7 @@ export async function upsertSalaryEmployeeAction(formData: FormData): Promise<vo
  */
 async function refigurePay(admin: ReturnType<typeof createAdminSupabaseClient>, by: string, rowId: string, employeeId: string): Promise<boolean> {
   const { data } = await admin.from("salary_payments")
-    .select("id, batch_id, month, status, attendance_days, absent_days, net, ot_amount, advance, other_deduction, addition, salary_employees(*)")
+    .select("id, batch_id, month, status, attendance_days, absent_days, net, ot_amount, advance, other_deduction, addition, cash_paid, salary_employees(*)")
     .eq("id", rowId).eq("employee_id", employeeId).maybeSingle();
   const r = data as unknown as (PayBasis & { batch_id: string | null; status: string; attendance_days: number | null; net: number }) | null;
   if (!r) return false;
@@ -288,14 +290,14 @@ async function refigurePay(admin: ReturnType<typeof createAdminSupabaseClient>, 
   return true;
 }
 
-type PayBasis = { month: string; absent_days: number | null; ot_amount: unknown; advance: unknown; other_deduction: unknown; addition: unknown; salary_employees: Record<string, unknown> | null };
+type PayBasis = { month: string; absent_days: number | null; ot_amount: unknown; advance: unknown; other_deduction: unknown; addition: unknown; cash_paid: unknown; salary_employees: Record<string, unknown> | null };
 /** A stored row's pay for these days worked, keeping its absent days, its
- *  overtime, advance and the rest. */
+ *  overtime, advance, cash already paid and the rest. */
 function rowPay(r: PayBasis, days: number | null) {
   const n = (v: unknown) => Number(v) || 0;
   return payFigures(
     mapEmployee(r.salary_employees ?? {}), days == null ? null : Number(days),
-    { absentDays: r.absent_days == null ? null : n(r.absent_days), otAmount: n(r.ot_amount), advance: n(r.advance), otherDeduction: n(r.other_deduction), addition: n(r.addition) },
+    { absentDays: r.absent_days == null ? null : n(r.absent_days), otAmount: n(r.ot_amount), advance: n(r.advance), otherDeduction: n(r.other_deduction), addition: n(r.addition), cashPaid: n(r.cash_paid) },
     String(r.month),
   );
 }
@@ -307,7 +309,7 @@ export async function toggleSalaryEmployeeAction(formData: FormData): Promise<vo
   const id = txt(formData, "id");
   const active = txt(formData, "active") === "1";
   if (!id) go("Missing employee");
-  const { error } = await admin.from("salary_employees").update({ is_active: active, updated_at: new Date().toISOString() } as never).eq("id", id);
+  const { error } = await admin.from("salary_employees").update({ is_active: active, updated_at: new Date().toISOString() } as never).eq("id", id).eq("cash_only", false);
   if (error) go(`Could not update: ${error.message}`);
   void logAudit(profile.id, active ? "salary_employee_activated" : "salary_employee_deactivated", "salary_employee", id, {});
   revalidatePath("/salary");
@@ -321,10 +323,15 @@ export async function deleteSalaryEmployeeAction(formData: FormData): Promise<vo
   if (!isBoss(profile)) go("Only the owner can delete an employee");
   const id = txt(formData, "id");
   if (!id) go("Missing employee");
-  const [advances, { data: was }] = await Promise.all([
+  const [advances, { data: was }, cash] = await Promise.all([
     loadAdvanceStandings(admin, id),
-    admin.from("salary_employees").select("photo_path").eq("id", id).maybeSingle(),
+    admin.from("salary_employees").select("photo_path").eq("id", id).eq("cash_only", false).maybeSingle(),
+    admin.from("salary_cash_payments").select("id", { count: "exact", head: true }).eq("employee_id", id),
   ]);
+  if (!was) go("Missing employee");
+  // The database refuses this too: what was handed to somebody in cash is
+  // written down nowhere else.
+  if (cash.error || (cash.count ?? 0) > 0) go("Not deleted: cash was paid to this person, and deleting them would delete that record. Use Deactivate instead");
   // Deleting him would delete the record that he owes it.
   const due = advanceDue(advances.get(id) ?? NO_ADVANCE);
   if (due > 0) go(`Not deleted: an advance of ${inr(due)} is still to be cut. Use Deactivate, or cancel the advance first`);
@@ -369,9 +376,11 @@ export async function cancelAdvanceAction(formData: FormData): Promise<void> {
   const id = txt(formData, "id");
   const reason = txt(formData, "reason").slice(0, 300);
   if (!reason) go("Not cancelled: write the reason");
-  const { data } = await admin.from("salary_advances").select("employee_id, amount, created_at").eq("id", id).is("cancelled_at", null).maybeSingle();
-  const a = data as { employee_id: string; amount: number; created_at: string } | null;
+  const { data } = await admin.from("salary_advances").select("employee_id, amount, created_at, salary_cash_payments(id)").eq("id", id).is("cancelled_at", null).maybeSingle();
+  const a = data as unknown as { employee_id: string; amount: number; created_at: string; salary_cash_payments: unknown[] } | null;
   if (!a) return go("That advance is already cancelled");
+  // The cash for it left an account, and has to go back there with it.
+  if (a.salary_cash_payments.length > 0) go("Not cancelled: this advance was not entered here. Ask the owner");
   if (!cancelAdvanceUntil(a.created_at, isBoss(profile))) {
     go("Not cancelled: more than 5 minutes have passed. Only the owner can cancel it now");
   }
@@ -436,7 +445,8 @@ export async function prepareSalaryBatchAction(formData: FormData): Promise<void
   const { data: emps, error: e1 } = await admin
     .from("salary_employees")
     .select("*")
-    .eq("is_active", true);
+    .eq("is_active", true)
+    .eq("cash_only", false);
   if (e1) go(`Could not load employees: ${e1.message}`);
   const employees = ((emps ?? []) as Array<Record<string, unknown>>).map((e) => ({
     id: String(e.id),
@@ -496,6 +506,7 @@ export async function prepareSalaryBatchAction(formData: FormData): Promise<void
     return {
       employee_id: e.id, month: month!, batch_id: batchId,
       gross, pf_amount: pf, esi_amount: esi, tds_amount: tds, ot_amount: 0, advance: 0, other_deduction: 0, addition: 0,
+      // Less any cash already paid for the month: the database takes that off.
       net: Math.round((gross - pf - esi - tds) * 100) / 100, status: "draft", created_by: profile.id,
     };
   });
@@ -525,10 +536,10 @@ export async function updateSalaryPaymentAction(formData: FormData): Promise<voi
   // here (the accountant only enters attendance + OT/advance/deduction/addition —
   // the earned base and PF are DERIVED, never typed).
   const { data: rowData, error: rErr } = await admin
-    .from("salary_payments").select("month, batch_id, employee_id, advance, attendance_days, absent_days, salary_employees(*)").eq("id", id).maybeSingle();
+    .from("salary_payments").select("month, batch_id, employee_id, advance, attendance_days, absent_days, cash_paid, salary_employees(*)").eq("id", id).maybeSingle();
   if (rErr) go(`Could not load the row: ${rErr.message}`);
   if (!rowData) go("Row not found");
-  const r0 = rowData as unknown as { month: string; batch_id: string | null; employee_id: string; advance: number; attendance_days: number | null; absent_days: number | null; salary_employees: Record<string, unknown> | null };
+  const r0 = rowData as unknown as { month: string; batch_id: string | null; employee_id: string; advance: number; attendance_days: number | null; absent_days: number | null; cash_paid: number; salary_employees: Record<string, unknown> | null };
   const lock = await batchLock(admin, r0.batch_id);
   if (lock) go(`Not changed. ${lock}`);
 
@@ -548,7 +559,7 @@ export async function updateSalaryPaymentAction(formData: FormData): Promise<voi
   const add = num(formData, "addition");
 
   const { gross, pfAmount: pf, esiAmount: esi, tdsAmount: tds, net } = payFigures(
-    emp, attendance, { absentDays: absent, otAmount: ot, advance, otherDeduction: ded, addition: add }, r0.month,
+    emp, attendance, { absentDays: absent, otAmount: ot, advance, otherDeduction: ded, addition: add, cashPaid: Number(r0.cash_paid) || 0 }, r0.month,
   );
   const wrong = await advanceProblem(admin, r0.employee_id, Number(r0.advance) || 0, advance, fixed || attendance != null ? net : null);
   if (wrong) go(`Not saved: ${wrong}`);
@@ -589,7 +600,7 @@ export async function cutAdvanceAction(formData: FormData): Promise<void> {
   const id = txt(formData, "id");
   const want = num(formData, "advance");
   const { data } = await admin.from("salary_payments")
-    .select("id, batch_id, employee_id, month, attendance_days, absent_days, ot_amount, advance, other_deduction, addition, salary_employees(*)")
+    .select("id, batch_id, employee_id, month, attendance_days, absent_days, ot_amount, advance, other_deduction, addition, cash_paid, salary_employees(*)")
     .eq("id", id).eq("status", "draft").maybeSingle();
   const r = data as unknown as (PayBasis & { batch_id: string | null; employee_id: string; attendance_days: number | null }) | null;
   if (!r) return go("Already paid or removed, so it can't be changed");
@@ -639,7 +650,7 @@ export async function saveDaysAction(
   const admin = createAdminSupabaseClient();
   const [rowsRes, lock] = await Promise.all([
     admin.from("salary_payments")
-      .select("id, month, attendance_days, absent_days, ot_amount, advance, other_deduction, addition, salary_employees(*)")
+      .select("id, month, attendance_days, absent_days, ot_amount, advance, other_deduction, addition, cash_paid, salary_employees(*)")
       .eq("batch_id", batchId).eq("status", "draft").in("id", [...want.keys()]),
     batchLock(admin, batchId),
   ]);
@@ -659,14 +670,35 @@ export async function saveDaysAction(
       const f = absent ? rowPay({ ...r, absent_days: days }, r.attendance_days) : rowPay(r, days);
       const { data, error } = await admin.from("salary_payments")
         .update({ ...(absent ? { absent_days: days } : { attendance_days: days }), gross: f.gross, pf_amount: f.pfAmount, esi_amount: f.esiAmount, tds_amount: f.tdsAmount, net: f.net } as never)
-        .eq("id", id).eq("status", "draft").select("id");
-      return !error && (data ?? []).length === 1 ? { id, days, ...f } : null;
+        .eq("id", id).eq("status", "draft").select("id, net");
+      // The database's own figure: it knows of cash paid a second ago.
+      const saved = (data ?? [])[0] as { net: number } | undefined;
+      return !error && saved ? { id, days, ...f, net: Number(saved.net) } : null;
     }));
     for (const d of done) if (d) out.push(d);
   }
   if (out.length) void logAudit(profile.id, "salary_days_saved", "salary_batch", batchId, { rows: out.map((r) => ({ id: r.id, [want.get(r.id)!.absent ? "absent" : "days"]: r.days, net: r.net })) });
   if (out.length < rows.length) return { ok: false, error: "Some days did not save. Try again." };
   return { ok: true, rows: out };
+}
+
+/** More cash was handed over than the month came to, as happens when a daily
+ *  man is paid before his days are in. What is above the pay becomes an
+ *  advance, to be cut from a later salary. */
+export async function extraToAdvanceAction(formData: FormData): Promise<void> {
+  const { profile, admin } = await guard();
+  const go = (t: string): never => goBack(formData, "pay", t);
+  const id = txt(formData, "id");
+  const { data: r0 } = await admin.from("salary_payments").select("batch_id, employee_id").eq("id", id).eq("cash_row", false).maybeSingle();
+  const row = r0 as { batch_id: string | null; employee_id: string } | null;
+  if (!row) return go("Not changed: this person is no longer in the batch");
+  const lock = await batchLock(admin, row.batch_id);
+  if (lock) go(`Not changed. ${lock}`);
+  const { data, error } = await admin.rpc("ledger_cash_extra" as never, { p_row: id, p_by: uuidOrNull(profile.id) } as never);
+  if (error) go(`Not changed: ${error.message}`);
+  void logAudit(profile.id, "ledger_cash_extra", "salary_payment", id, { employee_id: row.employee_id, extra: Number(data) });
+  revalidatePath("/salary");
+  go(`${inr(Number(data))} is now an advance`);
 }
 
 /** Remove one DRAFT row (employee skipped this month) — same atomic guard. */
@@ -751,19 +783,31 @@ export async function sendSalaryBatchAction(formData: FormData): Promise<void> {
   if ((data ?? []).length === 0) go(BATCH_MOVED);
 
   const { data: rows, error: rErr } = await admin.from("salary_payments")
-    .select("net, attendance_days, salary_employees(name, salary_type, account_number, ifsc)").eq("batch_id", batchId).eq("status", "draft");
+    .select("employee_id, month, net, cash_paid, attendance_days, salary_employees(name, salary_type, account_number, ifsc)").eq("batch_id", batchId).eq("status", "draft");
   type Emp = { name: string; salary_type: string | null; account_number: string | null; ifsc: string | null };
-  const list = (rows ?? []) as unknown as Array<{ net: number; attendance_days: number | null; salary_employees: Emp | null }>;
+  const list = (rows ?? []) as unknown as Array<{ employee_id: string; month: string; net: number; cash_paid: number; attendance_days: number | null; salary_employees: Emp | null }>;
   const total = Math.round(list.reduce((x, r) => x + Number(r.net), 0) * 100) / 100;
   const names = (of: typeof list) => of.slice(0, 5).map((r) => r.salary_employees?.name ?? "").join(", ") + (of.length > 5 ? ` and ${of.length - 5} more` : "");
   const noDays = list.filter((r) => r.salary_employees?.salary_type === "variable" && r.attendance_days == null);
-  const noBank = list.filter((r) => !r.salary_employees?.account_number?.trim() || !r.salary_employees?.ifsc?.trim());
-  const noPay = list.filter((r) => !(Number(r.net) > 0));
-  const wrong = rErr ? rErr.message
+  // Paid whole in cash: nothing for the bank to do, so nothing is missing.
+  const settled = (r: (typeof list)[number]) => Number(r.net) === 0 && Number(r.cash_paid) > 0;
+  const noBank = list.filter((r) => !settled(r) && (!r.salary_employees?.account_number?.trim() || !r.salary_employees?.ifsc?.trim()));
+  const noPay = list.filter((r) => !settled(r) && !(Number(r.net) > 0));
+  // Cash the owner has not said yes to yet. Said yes after this, it would
+  // come on top of a whole salary from the bank. From the lock above on it
+  // can no longer be approved, so what is found here is all there is.
+  const ids = new Set(list.map((r) => r.employee_id));
+  const { data: open, error: oErr } = list.length
+    ? await admin.from("salary_cash_payments").select("employee_id").eq("status", "pending").eq("kind", "salary").eq("month", list[0].month)
+    : { data: [], error: null };
+  const waiting = ((open ?? []) as Array<{ employee_id: string }>).filter((c) => ids.has(c.employee_id)).map((c) => c.employee_id);
+  const noYes = list.filter((r) => waiting.includes(r.employee_id));
+  const wrong = rErr || oErr ? (rErr ?? oErr)!.message
     : list.length === 0 ? "nobody is in this batch"
     : noDays.length ? `enter the days of ${names(noDays)}`
     : noBank.length ? `the bank account or IFSC is missing for ${names(noBank)}`
     : noPay.length ? `there is nothing to pay ${names(noPay)}`
+    : noYes.length ? `part of the salary of ${names(noYes)} is being paid in cash and waits for the owner to approve it. Send the batch after that`
     : total !== num(formData, "total") ? "an amount changed meanwhile. Check it and send again" : "";
   if (wrong) {
     await admin.from("salary_batches").update({ sent_at: null, sent_by: null } as never).eq("id", batchId).eq("sent_at", sentAt).is("approved_at", null);
@@ -827,11 +871,15 @@ export async function markSalaryBatchPaidAction(formData: FormData): Promise<voi
   if (!batchId) go("Missing batch");
   // The owner can take a batch back while the accountant still has it open
   // at this step. That old screen must not mark it paid.
-  const { data: is } = await admin.from("salary_batches").select("hdfc_generated_at").eq("id", batchId).maybeSingle();
+  const { data: is } = await admin.from("salary_batches").select("hdfc_generated_at, approved_at").eq("id", batchId).maybeSingle();
   if (!is) go("This batch was deleted. Nothing was marked as paid");
-  const filedAt = (is as { hdfc_generated_at: string | null }).hdfc_generated_at;
-  if (!filedAt) go("Not marked as paid: download the bank file first");
-  if (filedAt !== txt(formData, "filed_at")) go(BATCH_MOVED);
+  const { hdfc_generated_at: filedAt, approved_at: approvedAt } = is as { hdfc_generated_at: string | null; approved_at: string | null };
+  if (!filedAt) {
+    // No file is fine only when there is nobody in it: all paid in cash.
+    const { count: byBank, error: nErr } = await admin.from("salary_payments").select("id", { count: "exact", head: true }).eq("batch_id", batchId).eq("status", "draft").gt("net", 0);
+    if (nErr || !approvedAt || (byBank ?? 0) > 0) go("Not marked as paid: download the bank file first");
+  }
+  if ((filedAt ?? "") !== txt(formData, "filed_at")) go(BATCH_MOVED);
   // Marked paid, a cut bigger than the pay would wipe out advance nobody gave back.
   const { count: below } = await admin.from("salary_payments").select("id", { count: "exact", head: true }).eq("batch_id", batchId).eq("status", "draft").lt("net", 0);
   if ((below ?? 0) > 0) go("Not marked as paid: someone's cuts are more than their pay. Fix it first");
@@ -867,7 +915,7 @@ export async function groupUnbatchedIntoBatchAction(formData: FormData): Promise
   const batchId = (batchRow as { id: string }).id;
   const { data, error } = await admin.from("salary_payments")
     .update({ batch_id: batchId } as never)
-    .eq("month", month!).eq("status", "draft").is("batch_id", null)
+    .eq("month", month!).eq("status", "draft").is("batch_id", null).eq("cash_row", false)
     .select("id");
   if (error) go(`Could not group: ${error.message}`);
   const n = (data ?? []).length;

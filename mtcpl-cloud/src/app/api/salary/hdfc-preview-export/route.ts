@@ -36,15 +36,19 @@ export async function GET(req: NextRequest) {
     const admin = createAdminSupabaseClient();
     let q = admin
       .from("salary_payments")
-      .select("net, salary_employees(name, beneficiary_name, account_number, bank_name, ifsc)");
+      .select("net, cash_paid, salary_employees(name, beneficiary_name, account_number, bank_name, ifsc)")
+      .eq("cash_row", false);
     q = batchId ? q.eq("batch_id", batchId) : q.eq("month", month).is("batch_id", null);
     const { data, error } = await q;
     if (error) return NextResponse.json({ ok: false, error: error.message }, { status: 500 });
 
     type Emp = { name: string; beneficiary_name: string | null; account_number: string | null; bank_name: string | null; ifsc: string | null };
-    type Row = { net: number; salary_employees: Emp | Emp[] | null };
+    type Row = { net: number; cash_paid: number; salary_employees: Emp | Emp[] | null };
     const now = new Date();
-    const named = ((data ?? []) as unknown as Row[]).map((r) => {
+    const named = ((data ?? []) as unknown as Row[])
+      // Paid whole in cash: not in the bank file either.
+      .filter((r) => !(Number(r.net) === 0 && Number(r.cash_paid) > 0))
+      .map((r) => {
       const e = (Array.isArray(r.salary_employees) ? r.salary_employees[0] : r.salary_employees) ?? ({} as Emp);
       const row: HdfcExportRow = {
         hdfcBeneName: (e.beneficiary_name ?? e.name ?? "").trim(),

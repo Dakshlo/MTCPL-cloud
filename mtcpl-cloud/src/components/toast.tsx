@@ -25,7 +25,7 @@ function ToastInner() {
     // router.replace builds the whole page a second time, only to take a word
     // out of the address, and this pill waits for it. The Employees screens
     // read ?toast= for refusals alone, so there the rest is just taken out.
-    if (pathname.startsWith("/salary") && !isRefusal(msg)) window.history.replaceState(null, "", clean);
+    if (/^\/(salary|x3k9q27z\/employees)/.test(pathname) && !isRefusal(msg)) window.history.replaceState(null, "", clean);
     else router.replace(clean, { scroll: false });
 
     if (timerRef.current) clearTimeout(timerRef.current);

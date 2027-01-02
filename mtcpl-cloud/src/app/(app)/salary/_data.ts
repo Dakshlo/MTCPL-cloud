@@ -6,7 +6,7 @@ import { advanceOpenTo, daysPresent, NO_ADVANCE, type AdvanceStanding } from "@/
 import { compareUnits } from "@/lib/salary-units";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { dayLong, daysText, inr, monthLabel, todayIst } from "./salary-format";
-import type { Advance, Person, PersonEvent, PersonMonth, SalaryEmployee, SalaryPaymentRow, SalaryBatch, PendingBatch } from "./salary-types";
+import type { Advance, CashPayment, Person, PersonEvent, PersonMonth, SalaryEmployee, SalaryPaymentRow, SalaryBatch, PendingBatch } from "./salary-types";
 
 type Admin = ReturnType<typeof createAdminSupabaseClient>;
 
@@ -17,7 +17,7 @@ const CARD_URL = "https://mtcpl.org/e/";
 
 /** Every row of a query, past PostgREST's silent 1000-row cut. Throws,
  *  because an advance that failed to load must not read as "no advance". */
-async function allRows<T>(page: (from: number, to: number) => PromiseLike<{ data: unknown; error: { message: string } | null }>): Promise<T[]> {
+export async function allRows<T>(page: (from: number, to: number) => PromiseLike<{ data: unknown; error: { message: string } | null }>): Promise<T[]> {
   const out: T[] = [];
   for (let from = 0; ; from += 1000) {
     const { data, error } = await page(from, from + 999);
@@ -76,6 +76,7 @@ export function mapEmployee(e: Record<string, unknown>): SalaryEmployee {
     joinedOn: (e.joined_on as string | null) ?? null,
     isActive: !!e.is_active,
     notes: (e.notes as string | null) ?? null,
+    cashOnly: !!e.cash_only,
     bloodGroup: (e.blood_group as string | null) ?? null,
     emergencyPhone: (e.emergency_phone as string | null) ?? null,
   };
@@ -83,10 +84,13 @@ export function mapEmployee(e: Record<string, unknown>): SalaryEmployee {
 
 /** Employees + whether the department (mig 189) / ESI + daily-wage (mig 193/194)
  *  are on. Detects the newer columns with an explicit probe so it's right even
- *  with zero employees or a half-applied 193-but-not-194 DB. */
-export async function loadEmployees(admin: Admin): Promise<{ employees: SalaryEmployee[]; needsMigration: boolean; needs193: boolean }> {
-  const { data, error } = await admin
-    .from("salary_employees").select("*").order("is_active", { ascending: false }).order("name").order("id");
+ *  with zero employees or a half-applied 193-but-not-194 DB.
+ *
+ *  People paid only in cash are left out unless `everyone` is asked for. Only
+ *  the Cash Employees pages may ask: the office must not see that they exist. */
+export async function loadEmployees(admin: Admin, everyone = false): Promise<{ employees: SalaryEmployee[]; needsMigration: boolean; needs193: boolean }> {
+  const all = admin.from("salary_employees").select("*").order("is_active", { ascending: false }).order("name").order("id");
+  const { data, error } = await (everyone ? all : all.eq("cash_only", false));
   if (error) return { employees: [], needsMigration: true, needs193: false };
   const rows = (data ?? []) as Array<Record<string, unknown>>;
   // Migs 193 / 194 / 196: a column that is missing is a key that is missing.
@@ -111,9 +115,14 @@ export async function loadPayMonth(admin: Admin, monthKey: string) {
     loadBatches(admin, monthKey),
     loadAdvanceStandings(admin),
   ]);
+  const all = rows.error ? [] : ((rows.data ?? []) as Array<Record<string, unknown>>);
+  // A month settled in cash is not the bank's, also when the person is paid
+  // by bank now: they are neither in the list nor left to start.
+  const inCash = new Set(all.filter((r) => r.cash_row).map((r) => String(r.employee_id)));
   return {
     ...people,
-    monthRows: rows.error ? [] : monthRowsFrom((rows.data ?? []) as Array<Record<string, unknown>>, people.employees, advances),
+    employees: people.employees.filter((e) => !inCash.has(e.id)),
+    monthRows: monthRowsFrom(all.filter((r) => !r.cash_row), people.employees, advances),
     batches: batches.batches,
     needs193: people.needs193 || batches.needs193,
     needs198: batches.needs198,
@@ -156,6 +165,7 @@ function monthRowsFrom(data: Array<Record<string, unknown>>, employees: SalaryEm
       remarks: (r.remarks as string | null) ?? null,
       otherDeduction: Number(r.other_deduction) || 0,
       addition: Number(r.addition) || 0,
+      cashPaid: Number(r.cash_paid) || 0,
       net: Number(r.net) || 0,
       note: (r.note as string | null) ?? null,
       status: (r.status as "draft" | "paid") ?? "draft",
@@ -256,6 +266,7 @@ export async function loadWageRegister(
     .from("salary_payments")
     .select("gross, pf_amount, esi_amount, tds_amount, ot_amount, addition, net, attendance_days, absent_days, paid_at, salary_employees(*)")
     .eq("month", monthKey)
+    .eq("cash_row", false)
     .eq("status", "paid");
   if (error) return { ok: false, error: error.message };
 
@@ -298,24 +309,34 @@ export async function loadWageRegister(
 
 // ── One person's page ───────────────────────────────────────────────
 
-/** Everything known about one person, for /salary/employee/[id]. */
-export async function loadPerson(admin: Admin, id: string, isBoss: boolean): Promise<Person | null> {
+/**
+ * Everything known about one person, for /salary/employee/[id] and, with
+ * `cashSide`, for the Cash Employees pages.
+ *
+ * The office sees how much of a salary was already paid in cash, because
+ * the rest is theirs to pay. Who paid it, notes, and anything refused or
+ * cancelled stay on the cash side, and so do people paid only in cash.
+ */
+export async function loadPerson(admin: Admin, id: string, isBoss: boolean, cashSide = false): Promise<Person | null> {
   type Row = Record<string, unknown>;
-  const [emp, pays, advs, logs] = await Promise.all([
+  const [emp, pays, advs, logs, paidCash] = await Promise.all([
     admin.from("salary_employees").select("*").eq("id", id).maybeSingle(),
     allRows<Row>((a, b) => admin.from("salary_payments").select("*").eq("employee_id", id).order("month", { ascending: false }).range(a, b)),
     allRows<Row>((a, b) => admin.from("salary_advances").select("*").eq("employee_id", id).order("created_at").range(a, b)),
     allRows<Row>((a, b) => admin.from("audit_logs").select("id, user_id, action, details, created_at").eq("entity_type", "salary_employee").eq("entity_id", id).order("created_at").range(a, b)),
+    allRows<Row>((a, b) => admin.from("salary_cash_payments").select("*").eq("employee_id", id).order("created_at").order("id").range(a, b)),
   ]);
   if (emp.error) throw new Error(emp.error.message);
   if (!emp.data) return null;
   const e = emp.data as Row;
+  if (e.cash_only && !cashSide) return null;
   const employee = mapEmployee(e);
   const str = (v: unknown) => (v == null || v === "" ? null : String(v));
   const num = (v: unknown) => Number(v) || 0;
 
   const who = [...new Set([
     e.created_by, ...pays.map((p) => p.paid_by), ...advs.flatMap((a) => [a.created_by, a.cancelled_by]), ...logs.map((l) => l.user_id),
+    ...(cashSide ? paidCash.flatMap((c) => [c.created_by, c.decided_by, c.cancelled_by]) : []),
   ].map(str).filter((x): x is string => !!x))];
   const photoPath = str(e.photo_path);
   const [names, photo] = await Promise.all([
@@ -330,21 +351,33 @@ export async function loadPerson(admin: Admin, id: string, isBoss: boolean): Pro
     paidAt: str(p.paid_at), paidBy: by(p.paid_by),
     days: p.attendance_days == null ? null : num(p.attendance_days), absent: p.absent_days == null ? null : num(p.absent_days),
     gross: num(p.gross), pf: num(p.pf_amount), esi: num(p.esi_amount), tds: num(p.tds_amount),
-    overtime: num(p.ot_amount), bonus: num(p.addition), otherCut: num(p.other_deduction), advance: num(p.advance), net: num(p.net),
+    overtime: num(p.ot_amount), bonus: num(p.addition), otherCut: num(p.other_deduction), advance: num(p.advance),
+    cashPaid: num(p.cash_paid), net: num(p.net), cashRow: !!p.cash_row,
   }));
 
+  const cash: CashPayment[] = paidCash.map((c) => ({
+    id: String(c.id), entryId: str(c.ledger_entry_id), advanceId: str(c.advance_id), kind: c.kind === "advance" ? "advance" : "salary", month: c.month ? String(c.month).slice(0, 7) : null,
+    amount: num(c.amount), givenOn: String(c.given_on), note: str(c.note), status: c.status as CashPayment["status"],
+    at: String(c.created_at), by: by(c.created_by),
+    endedAt: str(c.cancelled_at) ?? str(c.decided_at), endedBy: by(c.cancelled_by) ?? by(c.decided_by), reason: str(c.cancel_reason),
+  }));
+  // Cancelled where the cash is put back, never on its own.
+  const fromLedger = new Set(paidCash.map((c) => str(c.advance_id)));
+
   const advances: Advance[] = advs.map((a) => ({
-    id: String(a.id), amount: num(a.amount), givenOn: String(a.given_on), method: a.method === "bank" ? "bank" : "cash", note: str(a.note),
-    by: by(a.created_by), createdAt: String(a.created_at),
-    cancelledAt: str(a.cancelled_at), cancelledBy: by(a.cancelled_by), cancelReason: str(a.cancel_reason),
-    cancelUntil: a.cancelled_at ? null : cancelAdvanceUntil(String(a.created_at), isBoss),
+    id: String(a.id), amount: num(a.amount), givenOn: String(a.given_on), method: a.method === "bank" ? "bank" : "cash",
+    // What was written on the ledger is for the ledger's people.
+    note: !cashSide && fromLedger.has(String(a.id)) ? null : str(a.note),
+    by: !cashSide && fromLedger.has(String(a.id)) ? null : by(a.created_by), createdAt: String(a.created_at),
+    cancelledAt: str(a.cancelled_at), cancelledBy: !cashSide && fromLedger.has(String(a.id)) ? null : by(a.cancelled_by), cancelReason: str(a.cancel_reason),
+    cancelUntil: a.cancelled_at || fromLedger.has(String(a.id)) ? null : cancelAdvanceUntil(String(a.created_at), isBoss),
   }));
 
   return {
-    employee, months, advances,
+    employee, months, advances, cash: cashSide ? cash : [],
     photoUrl: photo?.data?.signedUrl ?? null,
     cardUrl: CARD_URL + String(e.card_token ?? ""),
-    events: personEvents({ employee, months, advances, logs, createdAt: String(e.created_at), createdBy: by(e.created_by), by }),
+    events: personEvents({ employee, months, advances, cash, cashSide, logs, createdAt: String(e.created_at), createdBy: by(e.created_by), by }),
   };
 }
 
@@ -363,11 +396,17 @@ export function cancelAdvanceUntil(createdAt: string, isBoss: boolean): "always"
 }
 
 /** The timeline, newest first, in the words the office uses. */
-function personEvents({ employee, months, advances, logs, createdAt, createdBy, by }: {
-  employee: SalaryEmployee; months: PersonMonth[]; advances: Advance[]; logs: Array<Record<string, unknown>>;
+/** What the Cash Employees form knows of a person. */
+const CASH_FIELDS = new Set(["Name", "Father / husband", "Phone", "Organization", "Designation", "Salary type", "Monthly salary", "Daily salary"]);
+
+function personEvents({ employee, months, advances, cash, cashSide, logs, createdAt, createdBy, by }: {
+  employee: SalaryEmployee; months: PersonMonth[]; advances: Advance[]; cash: CashPayment[]; cashSide: boolean; logs: Array<Record<string, unknown>>;
   createdAt: string; createdBy: string | null; by: (v: unknown) => string | null;
 }): PersonEvent[] {
   const out: PersonEvent[] = [];
+  // Written by the Cash Employees pages under names that page search and
+  // the AI leave out. On the timeline they are the same things.
+  logs = logs.map((l) => ({ ...l, action: String(l.action).replace(/^ledger_employee_/, "salary_employee_") }));
   // People brought in from Excel have no line of their own in the log.
   if (!logs.some((l) => l.action === "salary_employee_added")) {
     out.push({ id: "added", at: createdAt, tone: "plain", title: "Employee added", lines: [], by: createdBy });
@@ -380,7 +419,9 @@ function personEvents({ employee, months, advances, logs, createdAt, createdBy, 
     if (l.action === "salary_employee_deactivated") out.push({ ...base, tone: "bad", title: "Made inactive", lines: [] });
     if (l.action === "salary_employee_photo") out.push({ ...base, tone: "plain", title: "Photo changed", lines: [] });
     if (l.action === "salary_employee_updated") {
-      const c = (l.details as { changes?: Array<{ field: string; from: string; to: string }> } | null)?.changes ?? [];
+      const all = (l.details as { changes?: Array<{ field: string; from: string; to: string }> } | null)?.changes ?? [];
+      // Bank account, Aadhaar, PF: the office's, and not for the ledger's people.
+      const c = cashSide ? all.filter((x) => CASH_FIELDS.has(x.field)) : all;
       if (c.length) out.push({ ...base, tone: "plain", title: c.length === 1 ? `${c[0].field} changed` : "Details changed", lines: c.map((x) => `${c.length === 1 ? "" : `${x.field}: `}${figure(x.from)} → ${figure(x.to)}`) });
     }
   }
@@ -391,8 +432,27 @@ function personEvents({ employee, months, advances, logs, createdAt, createdBy, 
   }
   for (const m of months) {
     if (m.status !== "paid" || !m.paidAt) continue;
+    if (m.cashPaid > 0 && m.net === 0) {
+      // Paid in one go: the payment's own line says it all.
+      if (m.cashRow && !m.advance && cash.filter((c) => c.status === "confirmed" && c.month === m.month.slice(0, 7)).length === 1) continue;
+      out.push({ id: `pay-${m.id}`, at: m.paidAt, tone: "good", title: `${monthLabel(m.month)} salary complete`, lines: [`${inr(m.cashPaid)} paid in cash`, m.advance ? `Advance cut ${inr(m.advance)}` : ""].filter(Boolean), by: m.cashRow ? null : m.paidBy });
+      continue;
+    }
     const days = employee.salaryType === "variable" ? (m.days ? `${daysText(m.days)} worked` : "") : m.absent ? `${daysText(m.absent)} absent` : "";
     out.push({ id: `pay-${m.id}`, at: m.paidAt, tone: "good", title: `Salary paid ${inr(m.net)}`, lines: [[monthLabel(m.month), days].filter(Boolean).join(", "), m.advance ? `Advance cut ${inr(m.advance)}` : ""].filter(Boolean), by: m.paidBy });
+  }
+  for (const c of cash) {
+    const what = c.kind === "salary" && c.month ? `${monthLabel(c.month)} salary` : "Advance";
+    if (!cashSide) {
+      if (c.kind === "salary" && c.status === "confirmed") out.push({ id: `cash-${c.id}`, at: c.at, tone: "good", title: `Salary paid ${inr(c.amount)}`, lines: [`Part of ${monthLabel(c.month!)}, in cash`], by: null });
+      continue;
+    }
+    const note = c.note ? [c.note] : [];
+    if (c.status === "pending") out.push({ id: `cash-${c.id}`, at: c.at, tone: "money", title: `${inr(c.amount)} waiting for approval`, lines: [what, ...note], by: c.by });
+    if (c.status === "rejected") out.push({ id: `cash-${c.id}`, at: c.endedAt ?? c.at, tone: "bad", title: `${inr(c.amount)} not approved`, lines: [what, ...note], by: c.endedBy });
+    // An advance has its own line above, as it has when the office gives it.
+    if (c.kind === "salary" && (c.status === "confirmed" || c.status === "cancelled")) out.push({ id: `cash-${c.id}`, at: c.at, tone: "good", title: `Salary paid ${inr(c.amount)}`, lines: [`${monthLabel(c.month!)}, in cash`, ...note], by: c.by });
+    if (c.kind === "salary" && c.status === "cancelled") out.push({ id: `cashx-${c.id}`, at: c.endedAt ?? c.at, tone: "bad", title: `Payment of ${inr(c.amount)} cancelled`, lines: [what, c.reason ?? ""].filter(Boolean), by: c.endedBy });
   }
   return out.sort((a, b) => b.at.localeCompare(a.at));
 }

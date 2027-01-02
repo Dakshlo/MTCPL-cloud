@@ -55,12 +55,13 @@ export async function GET(req: NextRequest) {
       .from("salary_payments")
       // salary_employees(*) — pull every employee column so this stays resilient
       // if the organization column (mig 192) hasn't been added yet.
-      .select("gross, pf_amount, ot_amount, ot_hours, advance, net, attendance_days, absent_days, remarks, salary_employees(*)")
+      .select("gross, pf_amount, ot_amount, ot_hours, advance, cash_paid, net, attendance_days, absent_days, remarks, salary_employees(*)")
+      .eq("cash_row", false)
       .eq("month", monthKey);
     if (error) return NextResponse.json({ ok: false, error: error.message }, { status: 500 });
 
     type EmpJoin = { name: string; father_name: string | null; organization: string | null; designation: string | null; bank_name: string | null; ifsc: string | null; account_number: string | null; monthly_salary: number; salary_type: string | null; pf_enabled: boolean };
-    type Row = { gross: number; pf_amount: number; ot_amount: number; ot_hours: number | null; advance: number; net: number; attendance_days: number | null; absent_days: number | null; remarks: string | null; salary_employees: EmpJoin | EmpJoin[] | null };
+    type Row = { gross: number; pf_amount: number; ot_amount: number; ot_hours: number | null; advance: number; cash_paid: number; net: number; attendance_days: number | null; absent_days: number | null; remarks: string | null; salary_employees: EmpJoin | EmpJoin[] | null };
     // Blank organizations / designations sort + group under these labels everywhere.
     const NO_ORG = "(No organization)";
     const NO_DESIG = "(No designation)";
@@ -85,6 +86,7 @@ export async function GET(req: NextRequest) {
         gross, pf, ot, advance,
         afterPf: n2(gross - pf),
         afterOt: n2(gross - pf + ot),
+        already: Number(r.cash_paid) || 0,
         net: Number(r.net) || 0,
         remarks: r.remarks ?? "",
       };
@@ -112,17 +114,20 @@ export async function GET(req: NextRequest) {
     // Two leftmost grouping columns — Organization (col 1) then Designation
     // (col 2) — are each merged + rotated per group, like the PF handler's own
     // sheet. Everything else follows.
+    // Only in a month where somebody was paid a part before: then the columns
+    // would not add up to the last one without it.
+    const some = rows.some((r) => r.already > 0);
     const HEADERS = [
       "Organization", "Designation",
       "Sr", "Name", "Father Name", "Bank Name", "IFSC Code", "Bank A/c No.",
       "Wage for PF", "Fixed Salary", "Attend. (Salary)", "Attend. (PF)", "OT Hours", "Days + OT",
       "Salary as per Attendance", "PF Amount", "Salary after PF", "Total after OT + PF",
-      "Advance", "Actual Salary to be Paid", "Remarks",
+      "Advance", ...(some ? ["Already Paid"] : []), "Actual Salary to be Paid", "Remarks",
     ];
     const MONEY = "#,##0.00";
-    const WIDTHS = [7, 7, 4, 22, 22, 20, 13, 18, 11, 12, 11, 11, 8, 9, 14, 11, 13, 14, 11, 15, 26];
+    const WIDTHS = [7, 7, 4, 22, 22, 20, 13, 18, 11, 12, 11, 11, 8, 9, 14, 11, 13, 14, 11, ...(some ? [11] : []), 15, 26];
     // Money columns after the +2 organization/designation shift (Wage for PF … Actual Salary).
-    const MONEY_FROM = 9, MONEY_TO = 20;
+    const MONEY_FROM = 9, MONEY_TO = HEADERS.length - 1, REMARKS = HEADERS.length;
 
     const wb = new ExcelJS.Workbook();
     wb.creator = "MTCPL Cloud";
@@ -167,13 +172,13 @@ export async function GET(req: NextRequest) {
         sr, r.name, r.father, r.bank, r.ifsc, r.acc,
         r.wageForPf, r.fixed,
         r.attendance ?? "", r.attendance ?? "", r.otHours ?? "", daysPlusOt || "",
-        r.gross, r.pf, r.afterPf, r.afterOt, r.advance, r.net, r.remarks,
+        r.gross, r.pf, r.afterPf, r.afterOt, r.advance, ...(some ? [r.already] : []), r.net, r.remarks,
       ];
       const row = ws.addRow(cells);
       row.eachCell((c, col) => {
         c.border = thin;
         c.font = { size: 9.5 };
-        c.alignment = { vertical: "middle", horizontal: col <= 8 || col === 21 ? "left" : "right", wrapText: col === 21 };
+        c.alignment = { vertical: "middle", horizontal: col <= 8 || col === REMARKS ? "left" : "right", wrapText: col === REMARKS };
         if (col >= MONEY_FROM && col <= MONEY_TO && typeof c.value === "number") c.numFmt = MONEY;
       });
       if (sr % 2 === 0) row.eachCell((c) => { c.fill = fill("FFF6EFF1"); });
@@ -215,7 +220,7 @@ export async function GET(req: NextRequest) {
       "", "", "", "TOTAL", "", "", "", "",
       sum((r) => r.wageForPf), sum((r) => r.fixed), "", "", "", "",
       sum((r) => r.gross), sum((r) => r.pf), sum((r) => r.afterPf), sum((r) => r.afterOt),
-      sum((r) => r.advance), sum((r) => r.net), "",
+      sum((r) => r.advance), ...(some ? [sum((r) => r.already)] : []), sum((r) => r.net), "",
     ]);
     totalRow.eachCell((c, col) => {
       c.font = { bold: true, size: 10 };

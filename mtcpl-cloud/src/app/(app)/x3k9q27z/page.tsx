@@ -15,6 +15,7 @@ import { requireAuth } from "@/lib/auth";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { ledgerScope } from "@/lib/ledger-access";
 import { rupee } from "@/lib/challan-pricing";
+import { isRefusal } from "@/lib/toast-tone";
 import { LedgerCard, type EntryView } from "./ledger-card";
 import { LedgerAutoRefresh } from "./auto-refresh";
 import { WipeLedgerHistory } from "./wipe-history";
@@ -79,7 +80,9 @@ export default async function LedgerPage({ searchParams }: { searchParams: Promi
   const back = scope === "office" ? { href: "/maintenance", label: "Maintenance" } : { href: "/", label: "Dashboard" };
 
   return (
-    <div style={{ position: "fixed", inset: 0, zIndex: 2000, background: "var(--bg)", overflowY: "auto" }}>
+    <div className="ledger-room" style={{ position: "fixed", inset: 0, zIndex: 2000, background: "var(--bg)" }}>
+      {/* Scrolls by itself, so a popup has to hold THIS still, not the page. */}
+      <style>{`.ledger-room { overflow-y: auto; } .ledger-room:has(.sl-veil) { overflow: hidden; }`}</style>
       <LedgerAutoRefresh />
 
       <div style={{ maxWidth: 1040, margin: "0 auto", padding: "18px 18px 48px" }}>
@@ -92,10 +95,11 @@ export default async function LedgerPage({ searchParams }: { searchParams: Promi
             <h1 style={{ margin: 0, fontSize: 22 }}>🔐 Personal Ledger</h1>
             <span style={{ fontSize: 12, color: "var(--muted)" }}>Private · not real cash</span>
           </div>
+          <Link href="/x3k9q27z/employees" style={{ marginLeft: "auto", fontSize: 13.5, fontWeight: 800, color: "#fff", textDecoration: "none", padding: "10px 17px", borderRadius: 11, background: "var(--gold-dark)" }}>Cash Employees →</Link>
         </div>
 
         {sp.toast && (() => {
-          const isErr = /could not|valid|wrong/i.test(sp.toast!);
+          const isErr = isRefusal(sp.toast!) || /could not|valid|wrong/i.test(sp.toast!);
           return (
             <div style={{ marginBottom: 14, fontSize: 13, fontWeight: 700, color: isErr ? "#b91c1c" : "#15803d", background: isErr ? "rgba(220,38,38,0.08)" : "rgba(22,101,52,0.08)", border: `1px solid ${isErr ? "rgba(220,38,38,0.3)" : "rgba(22,101,52,0.3)"}`, borderRadius: 10, padding: "9px 13px" }}>
               {sp.toast}
@@ -154,7 +158,7 @@ export default async function LedgerPage({ searchParams }: { searchParams: Promi
             <LedgerCard account="home" title="Home" emoji="🏠" balance={balanceOf("home")} entries={viewOf("home")} canEdit canCancel={scope === "both"} options={["OFFICE", "OTHER"]} />
           )}
           {/* Owner/dev can act on Office too (Daksh) — not just the manager. */}
-          <LedgerCard account="office" title="Office" emoji="🏢" balance={balanceOf("office")} entries={viewOf("office")} canEdit canCancel={scope === "both"} options={["HOME", "OTHER"]} />
+          <LedgerCard account="office" title="Office" emoji="🏢" balance={balanceOf("office")} entries={viewOf("office")} canEdit canCancel={scope === "both"} options={["HOME", "OTHER"]} paysEmployees />
         </div>
 
         {/* Danger zone — owner/dev only. Wipes every entry in BOTH

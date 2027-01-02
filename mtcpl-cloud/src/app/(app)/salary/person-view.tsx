@@ -134,14 +134,14 @@ export function PersonView({ person, qr, organizations, designations, isBoss, fr
                     <thead><tr><th>Month</th><th className="r">{daily ? "Days" : "Absent"}</th><th className="r">Earned</th><th className="r">PF</th><th className="r">ESI</th><th className="r">Advance cut</th><th className="r">Other</th><th className="r">Paid</th></tr></thead>
                     <tbody>
                       {months.map((m) => {
-                        const other = m.overtime + m.bonus - m.otherCut - m.tds;
+                        const other = m.overtime + m.bonus - m.otherCut - m.tds - m.cashPaid;
                         return (
                           <tr key={m.id} className={m.status === "paid" ? undefined : "soon"}>
                             <td><b>{monthLabel(m.month)}</b><small>{m.status === "paid" ? `Paid on ${dayLong(m.paidAt)}` : "Not paid yet"}</small></td>
                             <td className="r">{(daily ? m.days : m.absent) ?? "–"}</td>
                             <td className="r">{fig(m.gross)}</td><td className="r">{fig(m.pf)}</td><td className="r">{fig(m.esi)}</td>
                             <td className="r">{fig(m.advance)}</td>
-                            <td className="r">{other ? `${other > 0 ? "+" : "−"}${fig(Math.abs(other))}` : "–"}{!!m.tds && <small>TDS {fig(m.tds)}</small>}</td>
+                            <td className="r">{other ? `${other > 0 ? "+" : "−"}${fig(Math.abs(other))}` : "–"}{!!m.tds && <small>TDS {fig(m.tds)}</small>}{!!m.cashPaid && <small>Paid in cash {fig(m.cashPaid)}</small>}</td>
                             <td className="r"><b>{fig(m.net)}</b></td>
                           </tr>
                         );
@@ -237,12 +237,12 @@ export function PersonView({ person, qr, organizations, designations, isBoss, fr
 
 /** The timeline shows this many. The rest scroll inside the box: however long
  *  somebody has worked here, it must not push the ID card down the page. */
-const FEW = 5;
+export const FEW = 5;
 
-const fig = (n: number) => (n ? n.toLocaleString("en-IN", { maximumFractionDigits: 2 }) : "–");
+export const fig = (n: number) => (n ? n.toLocaleString("en-IN", { maximumFractionDigits: 2 }) : "–");
 
 /** One line of the details. What is not known is said, not left out. */
-function fact(label: string, value: string | null | undefined, missing = !value) {
+export function fact(label: string, value: string | null | undefined, missing = !value) {
   return <div key={label}><dt>{label}</dt><dd>{missing ? <span className="sl-none">Not entered</span> : value}</dd></div>;
 }
 
@@ -251,7 +251,7 @@ function fact(label: string, value: string | null | undefined, missing = !value)
 type BookLine = { id: string; at: string; tone: PersonEvent["tone"]; title: string; lines: string[]; by: string | null; balance: number; gone?: boolean; advance?: Advance };
 
 /** Given and cut, in the order it happened, with the balance after each. */
-function advanceBook(advances: Advance[], months: PersonMonth[]) {
+export function advanceBook(advances: Advance[], months: PersonMonth[]) {
   const today = (a: Advance) => todayIst(new Date(a.createdAt).getTime()) === a.givenOn;
   const lines: BookLine[] = [
     ...advances.map((a): BookLine => ({
@@ -329,7 +329,7 @@ function UndoAdvance({ until, onPress }: { until: string; onPress: () => void })
   return <button type="button" onClick={onPress}>Entered by mistake?{until !== "always" && ` ${min} ${min === 1 ? "minute" : "minutes"} left`}</button>;
 }
 
-function PersonStyles() {
+export function PersonStyles() {
   return (
     <style>{`
 .sp-head { display: flex; align-items: center; flex-wrap: wrap; gap: 14px 20px; margin: 4px 0 20px; }
