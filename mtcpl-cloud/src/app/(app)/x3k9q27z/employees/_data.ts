@@ -9,7 +9,7 @@ import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { allRows, loadAdvanceStandings, loadEmployees, mapEmployee } from "../../salary/_data";
 import type { SalaryEmployee } from "../../salary/salary-types";
 import { todayIst } from "../../salary/salary-format";
-import { inRupees, type CashMonth, type CashPerson, type CashWho, type PayInfo } from "./types";
+import { inRupees, restOfMonth, type CashMonth, type CashPerson, type CashWho, type PayInfo } from "./types";
 
 type Admin = ReturnType<typeof createAdminSupabaseClient>;
 type Row = Record<string, unknown>;
@@ -43,8 +43,11 @@ const whoOf = (e: SalaryEmployee): CashWho => ({
 /**
  * One month, from its salary row if there is one, or from the person's
  * settings if the office has not started it yet. `aside` are the days typed
- * here that are not on the row (mig 261). The row's own always win, and a
- * fixed salary's row without absent days says there were none.
+ * here that are not on the row (mig 261). The row's own always win.
+ *
+ * On a fixed salary's row, no days means all of them. So days counted while
+ * the month was still running are forgotten once it is over: 12 on the 12th
+ * must not pay somebody for 12 days when the office says the whole month.
  */
 function monthOf(e: SalaryEmployee, ym: string, row: Row | undefined, cash: Row[], sent: Set<string>, aside: Row | undefined): CashMonth {
   const of = (status: string) => round(cash.filter((c) => c.status === status).reduce((a, c) => a + num(c.amount), 0));
@@ -56,13 +59,15 @@ function monthOf(e: SalaryEmployee, ym: string, row: Row | undefined, cash: Row[
   const done = row?.status === "paid";
   const state = done ? "paid" as const : row && sent.has(String(row.batch_id)) ? "sent" as const : "open" as const;
   const other = row ? round(num(row.ot_amount) + num(row.addition) - num(row.other_deduction)) : 0;
-  const kept = state === "open" && row?.[col] == null && (!row || daily) ? aside?.[col] ?? null : null;
+  const shown = (v: unknown) => (v == null ? null : daily ? num(v) : restOfMonth(ym, num(v)));
+  const soFar = !!aside && todayIst(Date.parse(String(aside.saved_at))) < `${ym}-${daysInSalaryMonth(ym)}`;
+  const kept = state === "open" && row?.[col] == null && (daily || !soFar || !monthOver(ym)) ? aside?.[col] ?? null : null;
 
   if (!row || kept != null) {
-    const days = kept == null ? null : num(kept);
+    const days = shown(kept);
     const f = inRupees(mine, payFigures(
       mine ? inCash(e) : e, daily ? days : null,
-      { absentDays: daily ? null : days, otAmount: num(row?.ot_amount), advance: num(row?.advance), otherDeduction: num(row?.other_deduction), addition: num(row?.addition), cashPaid: paid },
+      { absentDays: daily || kept == null ? null : num(kept), otAmount: num(row?.ot_amount), advance: num(row?.advance), otherDeduction: num(row?.other_deduction), addition: num(row?.addition), cashPaid: paid },
       `${ym}-01`,
     ));
     return {
@@ -70,9 +75,9 @@ function monthOf(e: SalaryEmployee, ym: string, row: Row | undefined, cash: Row[
       cash: paid, waiting, bank: 0, left: round(f.net - waiting),
     };
   }
-  const days = row[col];
+  const days = shown(row[col]);
   return {
-    month: ym, state, mine, known: done || !daily || days != null, days: days == null ? null : num(days), aside: false,
+    month: ym, state, mine, known: done || !daily || days != null, days, aside: false,
     earned: num(row.gross), cuts: round(num(row.pf_amount) + num(row.esi_amount) + num(row.tds_amount)), advance: num(row.advance), other,
     // A paid month keeps what was true on the day it was paid.
     cash: done ? num(row.cash_paid) : paid, waiting, bank: done && !mine ? num(row.net) : 0, left: done ? 0 : round(num(row.net) - waiting),
@@ -88,7 +93,7 @@ export async function loadCashPeople(admin: Admin, ym: string): Promise<{ people
     allRows<Row>((a, b) => admin.from("salary_cash_payments").select("employee_id, amount, status").eq("month", key).in("status", ["pending", "confirmed"]).order("id").range(a, b)),
     admin.from("salary_batches").select("id").eq("month", key).not("sent_at", "is", null),
     loadAdvanceStandings(admin),
-    allRows<Row>((a, b) => admin.from("salary_cash_days").select("employee_id, attendance_days, absent_days").eq("month", key).order("employee_id").range(a, b)),
+    allRows<Row>((a, b) => admin.from("salary_cash_days").select("employee_id, attendance_days, absent_days, saved_at").eq("month", key).order("employee_id").range(a, b)),
   ]);
   if (batches.error) throw new Error(batches.error.message);
   const sent = new Set(((batches.data ?? []) as Array<{ id: string }>).map((b) => b.id));
@@ -115,7 +120,7 @@ export async function readPerson(admin: Admin, id: string): Promise<PersonBook |
     admin.from("salary_employees").select("*").eq("id", id).maybeSingle(),
     allRows<Row>((a, b) => admin.from("salary_payments").select("*").eq("employee_id", id).order("month", { ascending: false }).range(a, b)),
     allRows<Row>((a, b) => admin.from("salary_cash_payments").select("id, kind, month, amount, status").eq("employee_id", id).order("id").range(a, b)),
-    allRows<Row>((a, b) => admin.from("salary_cash_days").select("month, attendance_days, absent_days").eq("employee_id", id).order("month").range(a, b)),
+    allRows<Row>((a, b) => admin.from("salary_cash_days").select("month, attendance_days, absent_days, saved_at").eq("employee_id", id).order("month").range(a, b)),
     allRows<{ id: string }>((a, b) => admin.from("salary_batches").select("id").not("sent_at", "is", null).order("id").range(a, b)),
     loadAdvanceStandings(admin, id),
   ]);

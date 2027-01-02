@@ -115,7 +115,7 @@ export function CashPersonView({ info, salaryMonths, advances, cash, events, pho
               <h2>Salary, month by month</h2>
               <div className="sp-months">
                 <table>
-                  <thead><tr><th>Month</th><th className="r">{daily ? "Days" : "Absent"}</th><th className="r">Earned</th><th className="r">Advance cut</th>{!e.cashOnly && <th className="r">Other cuts</th>}<th className="r">In cash</th>{!e.cashOnly && <th className="r">By bank</th>}<th className="r">Left</th></tr></thead>
+                  <thead><tr><th>Month</th><th className="r">Days</th><th className="r">Earned</th><th className="r">Advance cut</th>{!e.cashOnly && <th className="r">Other cuts</th>}<th className="r">In cash</th>{!e.cashOnly && <th className="r">By bank</th>}<th className="r">Left</th></tr></thead>
                   <tbody>{months.map((m) => monthRow(m))}</tbody>
                 </table>
               </div>
@@ -189,7 +189,7 @@ export function CashPersonView({ info, salaryMonths, advances, cash, events, pho
     return (
       <tr key={m.month}>
         <td><b>{monthLabel(m.month)}</b></td>
-        <td className="r">{m.days ?? "–"}</td>
+        <td className="r">{m.days ?? (daily ? "–" : "All")}</td>
         <td className="r">{m.known ? fig(m.earned) : "–"}</td>
         <td className="r">{fig(m.advance)}</td>
         {!e.cashOnly && <td className="r">{!m.known || !cuts ? "–" : cuts < 0 ? `+${fig(-cuts)}` : fig(cuts)}</td>}

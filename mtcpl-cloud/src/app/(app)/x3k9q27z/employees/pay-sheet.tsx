@@ -135,7 +135,7 @@ function PayForm({ info, checked, start, boss, onPay, onClose }: { info: PayInfo
               </select>
             </label>
           )}
-          {salary && <label>{daily ? "Days worked" : "Days absent"}{soFar ? " so far" : ""}{daily && m.mine ? " (1 day = 8 hours)" : ""}<input inputMode="decimal" autoComplete="off" autoFocus={daily && !m.known} placeholder={daily ? undefined : "0"} value={days} disabled={!open} onChange={(e) => put({ days: e.target.value })} /></label>}
+          {salary && <label>{daily ? "Days worked" : "Days present"}{soFar ? " so far" : ""}{!daily ? ` (out of ${max})` : m.mine ? " (1 day = 8 hours)" : ""}<input inputMode="decimal" autoComplete="off" autoFocus={daily && !m.known} placeholder={daily ? undefined : `All ${max}`} value={days} disabled={!open} onChange={(e) => put({ days: e.target.value })} /></label>}
           {salary && askCut && open && <label className="wide">Advance to cut ₹ ({inr(canCut)} left)<input inputMode="decimal" value={t.cut ?? (m.advance ? String(m.advance) : "")} onChange={(e) => put({ cut: e.target.value })} /></label>}
           <label className="wide">{salary ? "Cash given now ₹" : "Advance given now ₹"}<input name="amount" className="sl-big" inputMode="decimal" autoFocus={!salary || !daily || m.known} value={amount} onChange={(e) => setAmount(e.target.value)} /></label>
         </div>
@@ -146,7 +146,7 @@ function PayForm({ info, checked, start, boss, onPay, onClose }: { info: PayInfo
         {(bad || checked === "failed") && <p className="sl-bad" style={{ margin: "12px 0 0", fontSize: 13 }}>{bad || "No connection, so this cannot be saved now. Close it and open it again."}</p>}
         <div className="sl-sum">
           {salary ? <>
-            <div><span>Salary for {monthLabel(ym)}{known && !noSalary && daysN != null && (daily ? `, ${daysText(daysN)} × ${inr(who.rate)}` : daysN > 0 ? `, ${daysText(daysN)} absent` : "")}</span><span>{known ? (noSalary && open ? "Salary not entered" : inr(earned)) : open ? "Enter the days" : "Days not entered"}</span></div>
+            <div><span>Salary for {monthLabel(ym)}{known && !noSalary && daysN != null && (daily ? `, ${daysText(daysN)} × ${inr(who.rate)}` : daysN < max ? `, ${daysN} of ${max} days` : "")}</span><span>{known ? (noSalary && open ? "Salary not entered" : inr(earned)) : open ? "Enter the days" : "Days not entered"}</span></div>
             {line("PF, ESI and TDS", cuts, "− ")}
             {line("Overtime, bonus and other cuts", Math.abs(m.other), m.other < 0 ? "− " : "+ ")}
             {line("Advance cut", cut, "− ")}

@@ -145,11 +145,11 @@ export function CashView({ people: given, month, payMonths, organizations, desig
         <td>
           {gone ? <span className="sl-none">–</span> : typing ? (
             <>
-              <DaysInput name={p.name} value={m.days} max={mostDays(daily, m.mine, month)} absent={!daily} onSave={(d) => void saveDays(p, d)} onRefuse={() => {}} />
-              <small>{daily ? "worked" : "absent"}</small>
+              <DaysInput name={p.name} value={m.days} max={mostDays(daily, m.mine, month)} absent={false} whole={daily ? undefined : mostDays(daily, m.mine, month)} onSave={(d) => void saveDays(p, d)} onRefuse={() => {}} />
+              <small>{daily ? "worked" : "present"}</small>
               {dayErrors[p.id] && <small className="sl-bad">Not saved. {dayErrors[p.id]}</small>}
             </>
-          ) : m.days == null ? <span className="sl-none">–</span> : <span className="n">{m.days}<small>{daily ? "worked" : "absent"}</small></span>}
+          ) : m.days == null ? <span className="sl-none">–</span> : <span className="n">{m.days}<small>{daily ? "worked" : "present"}</small></span>}
         </td>
         <td className="n">{m.cash ? inr(m.cash) : <span className="sl-none">–</span>}{m.advance > 0 && <small>Advance cut {inr(m.advance)}</small>}</td>
         <td className="n">

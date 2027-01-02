@@ -20,7 +20,7 @@ import { advanceOpenTo, payFigures } from "@/lib/salary-permissions";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
 import { inr, monthLabel } from "../../salary/salary-format";
 import { inCash, loadCashPeople, monthOver, payInfoOf, payMonths, readPerson, usualMonth, type PersonBook } from "./_data";
-import { inRupees, mostDays, tooManyDays, type CashMonth, type CashPerson, type PayInfo } from "./types";
+import { inRupees, mostDays, restOfMonth, tooManyDays, type CashMonth, type CashPerson, type PayInfo } from "./types";
 
 const HOME = "/x3k9q27z/employees";
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -98,7 +98,7 @@ function monthChange({ e, standing }: PersonBook, m: CashMonth, change: { days?:
   if (days != null && !(days >= 0 && days <= max)) return { wrong: tooManyDays(daily, m.mine, monthLabel(m.month), max) };
   const f = inRupees(m.mine, payFigures(
     m.mine ? inCash(e) : e, daily ? days : null,
-    { absentDays: daily ? null : days, otAmount: m.other, advance, otherDeduction: 0, addition: 0, cashPaid: m.cash }, key,
+    { absentDays: daily ? null : restOfMonth(m.month, days), otAmount: m.other, advance, otherDeduction: 0, addition: 0, cashPaid: m.cash }, key,
   ));
   if (advance !== m.advance) {
     const open = advanceOpenTo(standing, m.advance);
@@ -108,10 +108,9 @@ function monthChange({ e, standing }: PersonBook, m: CashMonth, change: { days?:
   }
   return {
     row: {
-      [daily ? "days" : "absent"]: days, gross: f.gross, pf: f.pfAmount, esi: f.esiAmount, tds: f.tdsAmount, ...(m.mine ? { advance } : {}),
-      // Days worked so far must not reach the office as the whole month.
-      // Days absent so far are days absent either way.
-      whole: !daily || over,
+      [daily ? "days" : "absent"]: daily ? days : restOfMonth(m.month, days), gross: f.gross, pf: f.pfAmount, esi: f.esiAmount, tds: f.tdsAmount, ...(m.mine ? { advance } : {}),
+      // Days so far must not reach the office as the whole month.
+      whole: over,
       left: Math.round((f.net - m.waiting) * 100) / 100,
     },
   };

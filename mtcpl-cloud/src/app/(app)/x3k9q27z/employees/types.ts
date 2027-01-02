@@ -13,7 +13,7 @@ export type CashMonth = {
   mine: boolean;
   /** False until a daily man's days are entered: what he earned is not known yet. */
   known: boolean;
-  /** Days worked, or days absent for a fixed salary. */
+  /** Days worked. Days present for a fixed salary, where null is the whole month. */
   days: number | null;
   /** The days are kept aside (mig 261): the office has not started the month, or the month is still running. */
   aside: boolean;
@@ -41,6 +41,13 @@ export type CashMonth = {
  * Where the bank pays, a day stays a day: PF and the office count those.
  */
 export const mostDays = (daily: boolean, mine: boolean, ym: string) => daysInSalaryMonth(ym) * (daily && mine ? 3 : 1);
+/**
+ * A fixed salary's row keeps the days ABSENT, which is what Pay salary in the
+ * office asks for. Here the days PRESENT are asked, of everybody: "even fixed
+ * salary, we can add number of days present." One is the month less the other,
+ * so this turns either into the other.
+ */
+export const restOfMonth = (ym: string, days: number | null) => (days == null ? null : Math.round((daysInSalaryMonth(ym) - days) * 100) / 100);
 export const tooManyDays = (daily: boolean, mine: boolean, month: string, most: number) =>
   daily && mine ? `${month} can have at most ${most} shifts` : `${month} has ${most} days`;
 
@@ -100,7 +107,7 @@ export function figuresFor(who: CashWho, mine: boolean, ym: string, days: number
       pfEnabled: !mine && who.pf > 0, pfPercent: who.pf, esiEnabled: !mine && who.esi > 0, esiPercent: who.esi, tdsEnabled: !mine && who.tds > 0, tdsPercent: who.tds,
     },
     daily ? days : null,
-    { absentDays: daily ? null : days, otAmount: 0, advance: 0, otherDeduction: 0, addition: 0, cashPaid: 0 },
+    { absentDays: daily ? null : restOfMonth(ym, days), otAmount: 0, advance: 0, otherDeduction: 0, addition: 0, cashPaid: 0 },
     `${ym}-01`,
   ));
   return { earned: f.gross, cuts: Math.round((f.pfAmount + f.esiAmount + f.tdsAmount) * 100) / 100 };

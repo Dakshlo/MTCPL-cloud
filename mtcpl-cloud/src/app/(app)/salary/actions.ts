@@ -483,13 +483,14 @@ export async function prepareSalaryBatchAction(formData: FormData): Promise<void
   if (fresh.length === 0) go("Everyone in that selection is already in a batch (or paid) for this month");
 
   // Days typed on the cash side before this month was started (mig 261).
-  // Days worked only if they were typed once the month was over: 12 days on
-  // the 15th are not the month. Days absent are absences either way.
+  // Only if they were typed once the month was over: 12 days on the 15th are
+  // not the month. Of a fixed salary too, whose days present are asked there
+  // and kept as the days absent.
   const lastDay = `${month!.slice(0, 8)}${daysInSalaryMonth(month!)}`;
   const { data: early, error: eErr } = await admin.from("salary_cash_days").select("employee_id, attendance_days, absent_days, saved_at").eq("month", month!);
   if (eErr) go(`Could not prepare: ${eErr.message}`);
-  const typedDays = new Map(((early ?? []) as Array<{ employee_id: string; attendance_days: number | null; absent_days: number | null; saved_at: string }>).map((d) => [d.employee_id, {
-    worked: d.attendance_days != null && todayIst(new Date(d.saved_at).getTime()) >= lastDay ? Number(d.attendance_days) : null,
+  const typedDays = new Map(((early ?? []) as Array<{ employee_id: string; attendance_days: number | null; absent_days: number | null; saved_at: string }>).filter((d) => todayIst(new Date(d.saved_at).getTime()) >= lastDay).map((d) => [d.employee_id, {
+    worked: d.attendance_days == null ? null : Number(d.attendance_days),
     absent: d.absent_days == null ? null : Number(d.absent_days),
   }] as const));
 

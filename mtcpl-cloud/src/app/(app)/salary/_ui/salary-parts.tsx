@@ -237,8 +237,9 @@ export function RowMenu({ name, items }: { name: string; items: Array<{ label: s
   );
 }
 
-/** Enter and the arrow keys walk the column, as in a sheet. */
-export function DaysInput({ name, value, max, absent, onSave, onRefuse }: { name: string; value: number | null; max: number; absent: boolean; onSave: (days: number | null) => void; onRefuse: (on: boolean) => void }) {
+/** Enter and the arrow keys walk the column, as in a sheet. With `whole` it
+ *  asks the days present of a fixed salary: left empty, it is all of them. */
+export function DaysInput({ name, value, max, absent, whole, onSave, onRefuse }: { name: string; value: number | null; max: number; absent: boolean; whole?: number; onSave: (days: number | null) => void; onRefuse: (on: boolean) => void }) {
   const [text, setText] = useState(value == null ? "" : String(value));
   const [bad, setBad] = useState(false);
   const typing = useRef(false);
@@ -263,8 +264,8 @@ export function DaysInput({ name, value, max, absent, onSave, onRefuse }: { name
   return (
     <>
       <input
-        className={`sl-days${absent ? ` off${value ? " some" : ""}` : value == null ? " need" : ""}`} inputMode="decimal" autoComplete="off" placeholder={absent ? "0" : undefined}
-        aria-label={`Days ${absent ? "absent" : "worked"} for ${name}`} aria-invalid={bad}
+        className={`sl-days${absent ? ` off${value ? " some" : ""}` : whole != null ? (value == null ? " off" : "") : value == null ? " need" : ""}`} inputMode="decimal" autoComplete="off" placeholder={absent ? "0" : whole != null ? String(whole) : undefined}
+        aria-label={`Days ${absent ? "absent" : whole != null ? "present" : "worked"} for ${name}`} aria-invalid={bad}
         value={text}
         onFocus={(e) => e.currentTarget.select()}
         onChange={(e) => { typing.current = true; setText(e.target.value); }}
