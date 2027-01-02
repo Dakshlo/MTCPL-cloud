@@ -9,28 +9,28 @@
  * here it is the month's money: days, paid in cash, left to pay.
  */
 
-import { Fragment, useMemo, useState, useTransition } from "react";
+import { Fragment, useEffect, useMemo, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { FinanceLoadingOverlay } from "@/components/finance-loading-overlay";
-import { daysInSalaryMonth } from "@/lib/salary-permissions";
 import { unitNumber } from "@/lib/salary-units";
 import { KEEP_YOUR_PLACE_CSS, useKeepYourPlace } from "@/lib/use-keep-your-place";
 import { Empty, Hero, btnPrimary, groupByOrgDesig, shiftMonth } from "../../salary/salary-client";
 import { inr, monthLabel, people as peopleText } from "../../salary/salary-format";
 import { NO_DESIG, NO_ORG } from "../../salary/_ui/salary-ui";
-import { Confirm, DaysInput, RailItem, Refusal, RowMenu, SalaryStyles, hold, keptView, leaveFor, useFreshOnReturn, useNoteView, useStay } from "../../salary/_ui/salary-parts";
+import { Confirm, DaysInput, RailItem, RowMenu, SalaryStyles, keptView, leaveFor, useFreshOnReturn, useNoteView } from "../../salary/_ui/salary-parts";
 import { addToEmployeesAction, cashExtraAction, deleteCashEmployeeAction, payEmployeeAction, saveCashDaysAction, saveCashEmployeeAction, toggleCashEmployeeAction } from "./actions";
 import { CashEmployeeSheet } from "./cash-sheet";
-import { PaySheet, standingOf, type PayStart } from "./pay-sheet";
-import type { CashPerson } from "./types";
+import { knownOf, PaySheet, standingOf, type PayStart } from "./pay-sheet";
+import { useAnswer } from "./use-answer";
+import { mostDays, type CashPerson } from "./types";
 
 const HOME = "/x3k9q27z/employees";
 const unitName = (org: string) => (org === NO_ORG ? "No unit set" : org);
 const jobName = (d: string) => (d === NO_DESIG ? "No designation" : d);
 type Group = { key: string; title: string; list: CashPerson[]; showJob: boolean };
 
-export function CashView({ people, month, payMonths, organizations, designations, boss, toast }: {
+export function CashView({ people: given, month, payMonths, organizations, designations, boss, toast }: {
   people: CashPerson[]; month: string;
   /** The months cash can still be paid for, newest first. */
   payMonths: string[];
@@ -43,13 +43,15 @@ export function CashView({ people, month, payMonths, organizations, designations
   const [sheet, setSheet] = useState<CashPerson | "new" | null>(null);
   const [paying, setPaying] = useState<{ p: CashPerson; start: PayStart } | null>(null);
   const [asking, setAsking] = useState<{ what: "delete" | "bank"; p: CashPerson } | null>(null);
-  const [busy, startBusy] = useTransition();
-  const [busyLabel, setBusyLabel] = useState("");
+  const { busy, act: run, refused } = useAnswer(toast);
   const [turning, startTurn] = useTransition();
-  const [, startFresh] = useTransition();
   const [dayErrors, setDayErrors] = useState<Record<string, string>>({});
-  useStay(busy, toast);
   useFreshOnReturn();
+  // Days typed here come back with the month as it is now. The list shows
+  // that, and is not read again for every man on it.
+  const [newer, setNewer] = useState<Record<string, Pick<CashPerson, "now" | "advanceOpen">>>({});
+  useEffect(() => setNewer({}), [given]);
+  const people = useMemo(() => given.map((p) => (newer[p.id]?.now.month === p.now.month ? { ...p, ...newer[p.id] } : p)), [given, newer]);
   const { onOpen: keepPlace } = useKeepYourPlace("cash-people", "data-row");
   const onOpen = (p: CashPerson) => { keepPlace(p.id); leaveFor(p.id, p.name); };
 
@@ -73,22 +75,16 @@ export function CashView({ people, month, payMonths, organizations, designations
   };
   const turnTo = (m: string) => { setDayErrors({}); startTurn(() => router.replace(address({ unit: at.get("unit"), desig: at.get("desig"), month: m }), { scroll: false })); };
 
-  const act = (label: string, action: (fd: FormData) => Promise<void>, fields: Record<string, string> | FormData) => {
-    const fd = fields instanceof FormData ? fields : new FormData();
-    if (!(fields instanceof FormData)) for (const [k, v] of Object.entries(fields)) fd.set(k, v);
-    fd.set("return_month", at.get("month") ?? "");
-    fd.set("return_unit", at.get("unit") ?? "");
-    fd.set("return_desig", at.get("desig") ?? "");
-    setBusyLabel(label);
-    hold();
-    startBusy(async () => { await action(fd); });
-  };
+  const act = (label: string, action: (fd: FormData) => Promise<{ toast: string }>, fields: Record<string, string> | FormData) => run(label, action, fields);
 
   const saveDays = async (p: CashPerson, days: number | null) => {
     let error: string | null = "No connection.";
-    try { error = (await saveCashDaysAction(p.id, month, days)).error; } catch { /* said below */ }
+    try {
+      const r = await saveCashDaysAction(p.id, month, days);
+      error = r.error;
+      if (r.error === null) setNewer((m) => ({ ...m, [p.id]: { now: r.now, advanceOpen: r.advanceOpen } }));
+    } catch { /* said below */ }
     setDayErrors((m) => { const n = { ...m }; if (error) n[p.id] = error; else delete n[p.id]; return n; });
-    if (!error) startFresh(() => router.refresh());
   };
 
   const needle = q.trim().toLowerCase();
@@ -128,8 +124,9 @@ export function CashView({ people, month, payMonths, organizations, designations
     const daily = p.salaryType === "variable";
     // Somebody who left, in a month they were not here.
     const gone = !p.isActive && !p.rowId && !m.cash && !m.waiting;
-    const st = standingOf(m);
-    const typing = m.mine && payable && !gone;
+    const st = standingOf(m, p.rate);
+    // The bank's people too, until their batch is sent for approval.
+    const typing = payable && !gone && (m.mine || m.state === "open");
     return (
       <tr key={p.id} data-row={p.id} className={p.isActive ? undefined : "sl-off"} onClick={(ev) => openRow(ev, p)}>
         <td>
@@ -138,15 +135,17 @@ export function CashView({ people, month, payMonths, organizations, designations
         </td>
         <td className="sl-father">{p.fatherName || <span className="sl-none">Not entered</span>}</td>
         <td className="sl-pay">
-          {inr(p.rate)}<small>{daily ? "per day" : "per month"}</small>
-          {p.advanceDue > (m.state === "open" ? m.advance : 0) && (typing && m.state === "open"
+          {p.rate > 0 ? <>{inr(p.rate)}<small>{daily ? "per day" : "per month"}</small></>
+            : p.cashOnly ? <button type="button" className="ce-do" onClick={() => setSheet(p)}>Add salary</button>
+            : <span className="sl-none">Not entered</span>}
+          {p.advanceDue > (m.state === "open" ? m.advance : 0) && (typing && m.mine && m.state === "open"
             ? <button type="button" className="ce-do" onClick={() => paySalary(p, true)}>Advance {inr(p.advanceDue)}<br />Cut from pay</button>
             : <small className="sl-wait">Advance <span style={{ whiteSpace: "nowrap" }}>{inr(p.advanceDue)}</span></small>)}
         </td>
         <td>
           {gone ? <span className="sl-none">–</span> : typing ? (
             <>
-              <DaysInput name={p.name} value={m.days} max={daysInSalaryMonth(month)} absent={!daily} onSave={(d) => void saveDays(p, d)} onRefuse={() => {}} />
+              <DaysInput name={p.name} value={m.days} max={mostDays(daily, m.mine, month)} absent={!daily} onSave={(d) => void saveDays(p, d)} onRefuse={() => {}} />
               <small>{daily ? "worked" : "absent"}</small>
               {dayErrors[p.id] && <small className="sl-bad">Not saved. {dayErrors[p.id]}</small>}
             </>
@@ -156,7 +155,7 @@ export function CashView({ people, month, payMonths, organizations, designations
         <td className="n">
           {gone ? <span className="sl-none">–</span> : <>
             <span className={st.tone || undefined}>{st.text}</span>{st.small && <small>{st.small}</small>}
-            {p.rowId && m.state === "open" && m.known && !m.waiting && m.left < 0 && <button type="button" className="ce-do" onClick={() => act("Saving…", cashExtraAction, { row: p.rowId! })}>Make it an advance</button>}
+            {p.rowId && !m.aside && m.state === "open" && m.known && p.rate > 0 && !m.waiting && m.left < 0 && <button type="button" className="ce-do" onClick={() => act("Saving…", cashExtraAction, { row: p.rowId! })}>Make it an advance</button>}
           </>}
         </td>
         <td className="sl-acts">
@@ -183,8 +182,8 @@ export function CashView({ people, month, payMonths, organizations, designations
     <div>
       <SalaryStyles />
       <style>{KEEP_YOUR_PLACE_CSS}</style>
-      <FinanceLoadingOverlay show={busy} label={busyLabel} />
-      <Refusal toast={toast} />
+      <FinanceLoadingOverlay show={!!busy} label={busy} />
+      {refused}
 
       {unit
         ? <button type="button" className="sl-back" onClick={() => go(null)}>← All units</button>
@@ -253,7 +252,7 @@ export function CashView({ people, month, payMonths, organizations, designations
 
       {paying && (
         <PaySheet
-          who={paying.p} boss={boss} start={paying.start} onClose={() => setPaying(null)}
+          key={paying.p.id} who={paying.p} known={knownOf(paying.p, paying.start.kind)} boss={boss} start={paying.start} onClose={() => setPaying(null)}
           onPay={(fd) => { setPaying(null); act("Saving…", payEmployeeAction, fd); }}
         />
       )}

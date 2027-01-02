@@ -14,7 +14,8 @@ import { FinanceLoadingOverlay } from "@/components/finance-loading-overlay";
 import { SalaryStyles } from "../salary/_ui/salary-parts";
 import { addLedgerEntryAction, deleteLedgerEntryAction } from "./actions";
 import { payEmployeeAction } from "./employees/actions";
-import { PayeePicker, PaySheet, type Payee, type PayKind } from "./employees/pay-sheet";
+import { knownOf, PayeePicker, PaySheet, type PayKind } from "./employees/pay-sheet";
+import type { CashPerson } from "./employees/types";
 
 export type EntryView = {
   id: string;
@@ -58,7 +59,7 @@ export function LedgerCard({
   const formRef = useRef<HTMLFormElement>(null);
   // Paying an employee: salary or an advance, then who, and what was typed on
   // the card before that.
-  const [staff, setStaff] = useState<{ kind: PayKind; who: Payee | null } | null>(null);
+  const [staff, setStaff] = useState<{ kind: PayKind; who: CashPerson | null } | null>(null);
   const [typed, setTyped] = useState({ amount: "", note: "" });
   const [fresh, setFresh] = useState(0);
   const [paying, startPaying] = useTransition();
@@ -181,7 +182,7 @@ export function LedgerCard({
       {staff && !staff.who && <PayeePicker kind={staff.kind} onPick={(who) => setStaff({ ...staff, who })} onClose={() => setStaff(null)} />}
       {staff?.who && (
         <PaySheet
-          who={staff.who} boss={canCancel} start={{ kind: staff.kind, ...typed }} onClose={() => setStaff(null)}
+          who={staff.who} known={knownOf(staff.who, staff.kind)} boss={canCancel} start={{ kind: staff.kind, ...typed }} onClose={() => setStaff(null)}
           onPay={(fd) => {
             fd.set("return_to", "ledger");
             setStaff(null);

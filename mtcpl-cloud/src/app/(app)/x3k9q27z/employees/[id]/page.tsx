@@ -7,8 +7,8 @@ import { redirect } from "next/navigation";
 import { requireAuth } from "@/lib/auth";
 import { ledgerScope } from "@/lib/ledger-access";
 import { createAdminSupabaseClient } from "@/lib/supabase/admin";
-import { desigOptions, loadEmployees, loadPerson, orgOptions } from "../../../salary/_data";
-import { loadPayInfo } from "../_data";
+import { allRows, desigOptions, loadPerson, orgOptions } from "../../../salary/_data";
+import { payInfoOf, readPerson } from "../_data";
 import { CashPersonView } from "../cash-person-view";
 
 export const dynamic = "force-dynamic";
@@ -22,20 +22,21 @@ export default async function CashPersonPage({ params, searchParams }: { params:
   const [{ id }, sp] = await Promise.all([params, searchParams]);
   const admin = createAdminSupabaseClient();
   const known = UUID.test(id);
-  const [person, info, { employees }] = await Promise.all([
+  type Other = { id: string; name: string; father_name: string | null; organization: string | null; designation: string | null };
+  const [person, book, others] = await Promise.all([
     known ? loadPerson(admin, id, scope === "both", true) : null,
-    known ? loadPayInfo(admin, id, true) : null,
-    loadEmployees(admin, true),
+    known ? readPerson(admin, id) : null,
+    allRows<Other>((a, b) => admin.from("salary_employees").select("id, name, father_name, organization, designation").order("id").range(a, b)),
   ]);
-  if (!person || !info) redirect("/x3k9q27z/employees?toast=Could+not+find+that+employee");
+  if (!person || !book) redirect("/x3k9q27z/employees?toast=Could+not+find+that+employee");
 
   // Only what this page shows: the bank account stays in Employees.
   return (
     <section className="page-card">
       <CashPersonView
-        info={info} salaryMonths={person.months} advances={person.advances} cash={person.cash} events={person.events} photoUrl={person.photoUrl}
-        everyone={employees.map((e) => ({ id: e.id, name: e.name, fatherName: e.fatherName, organization: e.organization }))}
-        organizations={orgOptions(employees)} designations={desigOptions(employees)} boss={scope === "both"} toast={sp.toast}
+        info={payInfoOf(book, true)} salaryMonths={person.months} advances={person.advances} cash={person.cash} events={person.events} photoUrl={person.photoUrl}
+        everyone={others.map((e) => ({ id: e.id, name: e.name, fatherName: e.father_name, organization: e.organization }))}
+        organizations={orgOptions(others)} designations={desigOptions(others)} boss={scope === "both"} toast={sp.toast}
       />
     </section>
   );

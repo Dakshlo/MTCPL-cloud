@@ -33,7 +33,7 @@ export function CashEmployeeSheet({ emp, startUnit = "", startDesig = "", everyo
 
   return (
     <Veil>
-      <form
+      <form data-no-progress="1"
         className="sl-sheet" style={{ width: "min(640px, 100%)" }} role="dialog" aria-modal="true" aria-label={emp ? `Edit ${emp.name}` : "Add employee"} autoComplete="off"
         onSubmit={(e) => { e.preventDefault(); if (canSave) onSave(new FormData(e.currentTarget)); }}
       >
@@ -61,7 +61,7 @@ export function CashEmployeeSheet({ emp, startUnit = "", startDesig = "", everyo
             </div>
             <label className="wide">
               {type === "variable" ? "Salary per day ₹" : "Salary per month ₹"}
-              <input name="salary" inputMode="decimal" disabled={!type} value={salary} onChange={(e) => setSalary(e.target.value)} placeholder={type ? " " : "Choose Fixed or By days first"} />
+              <input name="salary" inputMode="decimal" autoFocus={!!emp && !emp.rate} disabled={!type} value={salary} onChange={(e) => setSalary(e.target.value)} placeholder={type ? " " : "Choose Fixed or By days first"} />
             </label>
           </div>
         </div>

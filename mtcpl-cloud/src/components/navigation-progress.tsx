@@ -54,7 +54,7 @@
 // and a re-render only when the active state toggles.
 // ──────────────────────────────────────────────────────────────────
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 
 /** A navigation may genuinely take a while on a plant tablet over yard
@@ -75,6 +75,7 @@ export function NavigationProgress() {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const [active, setActive] = useState(false);
+  const stopRef = useRef<() => void>(() => {});
 
   useEffect(() => {
     let showTimer: ReturnType<typeof setTimeout> | null = null;
@@ -109,6 +110,7 @@ export function NavigationProgress() {
       }
       setActive(false);
     }
+    stopRef.current = stop;
 
     function onClick(e: MouseEvent) {
       // Skip if any modifier — Cmd/Ctrl-click opens a new tab; we
@@ -186,9 +188,13 @@ export function NavigationProgress() {
     };
   }, []);
 
-  // Pathname OR query string changed → navigation completed → clear.
+  // Pathname OR query string changed → navigation completed → clear, and
+  // with it the bar that has not come up yet. A page that is already in the
+  // browser opens in 10 ms; only hiding the bar then did nothing, it came up
+  // 50 ms later, and ran the whole 30 s budget over a page that was ready.
+  // The faster the page, the longer it "loaded".
   useEffect(() => {
-    setActive(false);
+    stopRef.current();
   }, [pathname, searchParams]);
 
   if (!active) return null;

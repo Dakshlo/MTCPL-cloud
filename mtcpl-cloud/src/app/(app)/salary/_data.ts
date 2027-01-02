@@ -99,10 +99,10 @@ export async function loadEmployees(admin: Admin, everyone = false): Promise<{ e
   return { employees: rows.map(mapEmployee), needsMigration: false, needs193 };
 }
 
-export function orgOptions(employees: SalaryEmployee[]): string[] {
+export function orgOptions(employees: Array<{ organization: string | null }>): string[] {
   return [...new Set(employees.map((e) => (e.organization ?? "").trim()).filter(Boolean))].sort(compareUnits);
 }
-export function desigOptions(employees: SalaryEmployee[]): string[] {
+export function desigOptions(employees: Array<{ designation: string | null }>): string[] {
   return [...new Set(["Worker", ...employees.map((e) => (e.designation ?? "").trim()).filter(Boolean)])].sort((a, b) => a.localeCompare(b));
 }
 

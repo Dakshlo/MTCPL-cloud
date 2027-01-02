@@ -5,19 +5,20 @@
  * what belongs to the office (bank, PF, ID card) and with the cash in it.
  */
 
-import { useState, useTransition } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import { FinanceLoadingOverlay } from "@/components/finance-loading-overlay";
 import { advanceBook, fact, FEW, fig, PersonStyles } from "../../salary/person-view";
 import { btnGhost, btnPrimary } from "../../salary/salary-client";
 import { inr, monthLabel, stamp } from "../../salary/salary-format";
-import { Confirm, Refusal, RowMenu, SalaryStyles, useWayBack } from "../../salary/_ui/salary-parts";
+import { Confirm, RowMenu, SalaryStyles, useWayBack } from "../../salary/_ui/salary-parts";
 import type { Advance, CashPayment, PersonEvent, PersonMonth } from "../../salary/salary-types";
 import { addToEmployeesAction, cancelCashPaymentAction, cashExtraAction, deleteCashEmployeeAction, payEmployeeAction, saveCashEmployeeAction, toggleCashEmployeeAction } from "./actions";
 import { CashEmployeeSheet } from "./cash-sheet";
 import { AskCash } from "./cash-view";
 import { PaySheet, standingOf, type PayStart } from "./pay-sheet";
 import type { CashMonth, CashWho, PayInfo } from "./types";
+import { useAnswer } from "./use-answer";
 
 const HOME = "/x3k9q27z/employees";
 
@@ -28,8 +29,7 @@ export function CashPersonView({ info, salaryMonths, advances, cash, events, pho
 }) {
   const e = info.who;
   const daily = e.salaryType === "variable";
-  const [busy, startBusy] = useTransition();
-  const [busyLabel, setBusyLabel] = useState("");
+  const { busy, act: run, refused } = useAnswer(toast);
   const [paying, setPaying] = useState<PayStart | null>(null);
   const [editing, setEditing] = useState(false);
   const [asking, setAsking] = useState<"delete" | "bank" | null>(null);
@@ -38,13 +38,7 @@ export function CashPersonView({ info, salaryMonths, advances, cash, events, pho
   const [whole, setWhole] = useState(false);
   const [line, setLine] = useState<"all" | "advance">("all");
 
-  const act = (label: string, action: (fd: FormData) => Promise<void>, fields: Record<string, string> | FormData) => {
-    const fd = fields instanceof FormData ? fields : new FormData();
-    if (!(fields instanceof FormData)) for (const [k, v] of Object.entries(fields)) fd.set(k, v);
-    fd.set("return_person", e.id);
-    setBusyLabel(label);
-    startBusy(async () => { await action(fd); });
-  };
+  const act = (label: string, action: (fd: FormData) => Promise<{ toast: string }>, fields: Record<string, string> | FormData) => run(label, action, fields, { return_person: e.id });
   const goBack = useWayBack(e.id, `${HOME}${e.organization ? `?unit=${encodeURIComponent(e.organization)}` : ""}`);
 
   const book = advanceBook(advances, salaryMonths);
@@ -75,7 +69,7 @@ export function CashPersonView({ info, salaryMonths, advances, cash, events, pho
       <SalaryStyles />
       <PersonStyles />
       <style>{`.ce-photo { width: 84px; height: 105px; border-radius: 12px; object-fit: cover; border: 1px solid var(--border); }`}</style>
-      <FinanceLoadingOverlay show={busy} label={busyLabel} />
+      <FinanceLoadingOverlay show={!!busy} label={busy} />
 
       <button type="button" className="sl-back" onClick={goBack}>← {e.organization ?? "Cash Employees"}</button>
 
@@ -103,7 +97,7 @@ export function CashPersonView({ info, salaryMonths, advances, cash, events, pho
         </div>
       </header>
 
-      <Refusal toast={toast} />
+      {refused}
 
       <div className="sl-wrap">
         <div className="sp-grid">
@@ -168,7 +162,7 @@ export function CashPersonView({ info, salaryMonths, advances, cash, events, pho
         </div>
       </div>
 
-      {paying && <PaySheet who={e} start={paying} boss={boss} onClose={() => setPaying(null)} onPay={(fd) => { setPaying(null); act("Saving…", payEmployeeAction, fd); }} />}
+      {paying && <PaySheet who={e} known={info} start={paying} boss={boss} onClose={() => setPaying(null)} onPay={(fd) => { setPaying(null); act("Saving…", payEmployeeAction, fd); }} />}
       {editing && (
         <CashEmployeeSheet
           emp={e} everyone={everyone} organizations={organizations} designations={designations} onClose={() => setEditing(false)}
@@ -189,7 +183,7 @@ export function CashPersonView({ info, salaryMonths, advances, cash, events, pho
   );
 
   function monthRow(m: CashMonth) {
-    const st = standingOf(m);
+    const st = standingOf(m, e.rate);
     const cuts = m.cuts - m.other;
     const row = rowOf(m.month);
     return (
@@ -202,7 +196,7 @@ export function CashPersonView({ info, salaryMonths, advances, cash, events, pho
         <td className="r">{fig(m.cash)}{!!m.waiting && <small className="sl-wait">{fig(m.waiting)} waiting</small>}</td>
         {!e.cashOnly && <td className="r">{fig(m.bank)}</td>}
         <td className="r"><b className={st.tone || undefined}>{st.text}</b>{!!st.small && !m.waiting && !m.bank && <small>{st.small}</small>}
-          {row && m.state === "open" && m.known && !m.waiting && m.left < 0 && <button type="button" className="ce-do" onClick={() => act("Saving…", cashExtraAction, { row: row.id })}>Make it an advance</button>}</td>
+          {row && !m.aside && m.state === "open" && m.known && e.rate > 0 && !m.waiting && m.left < 0 && <button type="button" className="ce-do" onClick={() => act("Saving…", cashExtraAction, { row: row.id })}>Make it an advance</button>}</td>
       </tr>
     );
   }

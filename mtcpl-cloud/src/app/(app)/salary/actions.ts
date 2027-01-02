@@ -482,6 +482,17 @@ export async function prepareSalaryBatchAction(formData: FormData): Promise<void
   const fresh = scoped.filter((e) => !have.has(e.id));
   if (fresh.length === 0) go("Everyone in that selection is already in a batch (or paid) for this month");
 
+  // Days typed on the cash side before this month was started (mig 261).
+  // Days worked only if they were typed once the month was over: 12 days on
+  // the 15th are not the month. Days absent are absences either way.
+  const lastDay = `${month!.slice(0, 8)}${daysInSalaryMonth(month!)}`;
+  const { data: early, error: eErr } = await admin.from("salary_cash_days").select("employee_id, attendance_days, absent_days, saved_at").eq("month", month!);
+  if (eErr) go(`Could not prepare: ${eErr.message}`);
+  const typedDays = new Map(((early ?? []) as Array<{ employee_id: string; attendance_days: number | null; absent_days: number | null; saved_at: string }>).map((d) => [d.employee_id, {
+    worked: d.attendance_days != null && todayIst(new Date(d.saved_at).getTime()) >= lastDay ? Number(d.attendance_days) : null,
+    absent: d.absent_days == null ? null : Number(d.absent_days),
+  }] as const));
+
   // Create the batch first, then its rows.
   const label =
     txt(formData, "label") ||
@@ -499,12 +510,14 @@ export async function prepareSalaryBatchAction(formData: FormData): Promise<void
   const rows = fresh.map((e) => {
     // Fixed prefills the full monthly salary; a by-attendance employee starts
     // at 0 (attendance is null until recorded) — earnedSalary() encodes both.
-    const gross = earnedSalary({ monthlySalary: e.monthlySalary, dailySalary: e.dailySalary, salaryType: e.salaryType, attendanceDays: null, absentDays: null, monthKey: month! });
+    const worked = e.salaryType === "variable" ? typedDays.get(e.id)?.worked ?? null : null;
+    const absent = e.salaryType === "variable" ? null : typedDays.get(e.id)?.absent ?? null;
+    const gross = earnedSalary({ monthlySalary: e.monthlySalary, dailySalary: e.dailySalary, salaryType: e.salaryType, attendanceDays: worked, absentDays: absent, monthKey: month! });
     const pf = computePf(gross, e.pfPercent, e.pfEnabled);
     const esi = computeEsi(gross, e.esiPercent, e.esiEnabled);
     const tds = computeTds(gross, e.tdsPercent, e.tdsEnabled);
     return {
-      employee_id: e.id, month: month!, batch_id: batchId,
+      employee_id: e.id, month: month!, batch_id: batchId, attendance_days: worked, absent_days: absent,
       gross, pf_amount: pf, esi_amount: esi, tds_amount: tds, ot_amount: 0, advance: 0, other_deduction: 0, addition: 0,
       // Less any cash already paid for the month: the database takes that off.
       net: Math.round((gross - pf - esi - tds) * 100) / 100, status: "draft", created_by: profile.id,
@@ -516,6 +529,9 @@ export async function prepareSalaryBatchAction(formData: FormData): Promise<void
     await admin.from("salary_batches").delete().eq("id", batchId).then(() => undefined, () => undefined);
     go(`Could not prepare: ${error.message}`);
   }
+  // On the row now, which is where they are changed from here on.
+  const copied = rows.filter((r) => r.attendance_days != null || r.absent_days != null).map((r) => r.employee_id);
+  if (copied.length) await admin.from("salary_cash_days").delete().eq("month", month!).in("employee_id", copied);
   const skipped = scoped.length - fresh.length;
   void logAudit(profile.id, "salary_batch_prepared", "salary_batch", batchId, { month: month!, kind, values, rows: rows.length, skipped });
   revalidatePath("/salary");

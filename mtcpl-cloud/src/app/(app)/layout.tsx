@@ -19,6 +19,8 @@ import { canUseQuickSearch, hasSidebarEntriesIn, pagesFor } from "@/lib/nav-regi
 import { TopbarRefreshButton } from "@/components/topbar-refresh-button";
 import { TabletKeyboardProvider } from "@/components/tablet-keyboard";
 import { Toast } from "@/components/toast";
+import { MenuCatchUp } from "@/components/menu-catch-up";
+import { coversMenu } from "@/lib/covers-menu";
 import { Heartbeat } from "@/components/heartbeat";
 import { LoginLocationProbe } from "@/components/login-location-probe";
 // Mig 080 follow-on (Daksh) — host for the shared sign-out flourish.
@@ -105,9 +107,10 @@ const SETTINGS_ROLES = ["developer", "owner", "team_head", "senior_incharge", "c
 const BADGE_TTL_MS = 5_000;
 const badgeCache = new Map<string, { at: number; value: unknown }>();
 
-function readBadgeCache(key: string): unknown | null {
+function readBadgeCache(key: string, anyAge = false): unknown | null {
   const hit = badgeCache.get(key);
   if (!hit) return null;
+  if (anyAge) return hit.value;
   if (Date.now() - hit.at >= BADGE_TTL_MS) {
     badgeCache.delete(key);
     return null;
@@ -676,13 +679,24 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   }
 
   type BadgeBundle = Awaited<ReturnType<typeof loadBadgesFresh>>;
-
   async function loadNavBadges(): Promise<BadgeBundle> {
     // Role and the two override flags decide which badges are fetched
     // at all, so they belong in the key alongside the user.
     const key = `${profile.id}|${profile.role}|${profile.can_approve_bills ? 1 : 0}|${profile.can_approve_cuts ? 1 : 0}`;
-    const cached = readBadgeCache(key) as BadgeBundle | null;
+    // The personal ledger and its Cash Employees cover the menu completely,
+    // and were waiting for it all the same: 27 requests, one second of a
+    // 1.2-second page, again on every save there and every five seconds on
+    // the ledger. There the last counts will do, or none. MenuCatchUp asks
+    // for them when somebody comes back out to a page with a menu.
+    const covered = coversMenu(pathname);
+    const cached = readBadgeCache(key, covered) as BadgeBundle | null;
     if (cached) return cached;
+    if (covered) {
+      // In the order of loadBadgesFresh: 17 counts, the cancelled-slab flag,
+      // the diary, the WhatsApp trouble, the temple codes.
+      const none = [...Array(17).fill(null), false, null, null, { data: null }];
+      return none as unknown as BadgeBundle;
+    }
     const fresh = await loadBadgesFresh();
     writeBadgeCache(key, fresh);
     return fresh;
@@ -758,6 +772,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
       </div>
       <NavigationProgress />
       <RealtimeRefresh />
+      <MenuCatchUp />
       {/* Mig 053 follow-on — SPA route tracker. Captures every Next
           client-side navigation into sessionStorage so the bill
           detail page's back link can show "← {wherever you came
